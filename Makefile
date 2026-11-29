@@ -59,6 +59,7 @@ test: $(TARGET)
 	sh tests/codegen_smoke.sh
 	sh tests/golden_smoke.sh
 	sh tests/assembly_e2e.sh
+	sh tests/array_diff.sh
 	sh tests/clang_diff.sh
 
 analyze:

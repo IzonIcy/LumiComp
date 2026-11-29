@@ -49,9 +49,17 @@ typedef enum {
     CC_ASM_SCALAR_AGGREGATE
 } CCAsmScalar;
 
+#define CC_ASM_MAX_ARRAY_DIMS 4
+#define CC_ASM_FRAME_LIMIT 2048
+
+/* An object type. pointer_depth levels of pointer wrap the object; array_dims
+ * describe the object itself, outermost dimension first. `int a[3][4]` is
+ * dims {3, 4}; `int (*p)[4]` is pointer_depth 1 with dims {4}. */
 typedef struct {
     CCAsmScalar scalar;
     size_t pointer_depth;
+    size_t array_dims[CC_ASM_MAX_ARRAY_DIMS];
+    size_t array_dim_count;
 } CCAsmType;
 
 typedef struct {
@@ -68,6 +76,7 @@ typedef struct {
     char *name;
     char *spelled;
     size_t pointer_depth;
+    bool is_array;
 } CCAsmTypedef;
 
 typedef struct {
@@ -650,9 +659,60 @@ static void cc_asm_parse_literal(CCAsmSlice text, CCAsmLiteral *literal) {
 static CCAsmType cc_asm_type_make(CCAsmScalar scalar, size_t pointer_depth) {
     CCAsmType type;
 
+    memset(&type, 0, sizeof(type));
     type.scalar = scalar;
     type.pointer_depth = pointer_depth;
     return type;
+}
+
+static size_t cc_asm_scalar_size(CCAsmScalar scalar) {
+    switch (scalar) {
+        case CC_ASM_SCALAR_BOOL:
+        case CC_ASM_SCALAR_I8:
+        case CC_ASM_SCALAR_U8:
+            return 1;
+        case CC_ASM_SCALAR_I16:
+        case CC_ASM_SCALAR_U16:
+            return 2;
+        case CC_ASM_SCALAR_I32:
+        case CC_ASM_SCALAR_U32:
+        case CC_ASM_SCALAR_F32:
+            return 4;
+        case CC_ASM_SCALAR_I64:
+        case CC_ASM_SCALAR_U64:
+        case CC_ASM_SCALAR_F64:
+            return 8;
+        default:
+            return 0;
+    }
+}
+
+/* True when the product of the dimensions cannot be represented. */
+static bool cc_asm_type_size_overflowed(CCAsmType type) {
+    size_t total;
+    size_t index;
+
+    if (type.pointer_depth > 0) {
+        return false;
+    }
+
+    total = cc_asm_scalar_size(type.scalar);
+    if (total == 0) {
+        return false;
+    }
+
+    for (index = 0; index < type.array_dim_count; index++) {
+        if (total > SIZE_MAX / type.array_dims[index]) {
+            return true;
+        }
+        total *= type.array_dims[index];
+    }
+
+    return false;
+}
+
+static bool cc_asm_type_is_array(CCAsmType type) {
+    return type.pointer_depth == 0 && type.array_dim_count > 0;
 }
 
 static bool cc_asm_type_is_float(CCAsmType type) {
@@ -681,41 +741,71 @@ static bool cc_asm_type_is_unsigned(CCAsmType type) {
 }
 
 static size_t cc_asm_type_size(CCAsmType type) {
+    size_t total;
+    size_t index;
+
     if (type.pointer_depth > 0) {
         return 8;
     }
 
-    switch (type.scalar) {
-        case CC_ASM_SCALAR_BOOL:
-        case CC_ASM_SCALAR_I8:
-        case CC_ASM_SCALAR_U8:
-            return 1;
-        case CC_ASM_SCALAR_I16:
-        case CC_ASM_SCALAR_U16:
-            return 2;
-        case CC_ASM_SCALAR_I32:
-        case CC_ASM_SCALAR_U32:
-        case CC_ASM_SCALAR_F32:
-            return 4;
-        case CC_ASM_SCALAR_I64:
-        case CC_ASM_SCALAR_U64:
-        case CC_ASM_SCALAR_F64:
-            return 8;
-        default:
-            return 0;
+    total = cc_asm_scalar_size(type.scalar);
+    for (index = 0; index < type.array_dim_count; index++) {
+        total *= type.array_dims[index];
     }
+
+    return total;
+}
+
+/* The type after one subscript: a pointer level comes off first, then a
+ * dimension. Returns void when the type cannot be indexed. */
+static CCAsmType cc_asm_type_index(CCAsmType type) {
+    if (type.pointer_depth > 0) {
+        type.pointer_depth--;
+        return type;
+    }
+
+    if (type.array_dim_count > 0) {
+        memmove(&type.array_dims[0], &type.array_dims[1], (type.array_dim_count - 1) * sizeof(type.array_dims[0]));
+        type.array_dim_count--;
+        return type;
+    }
+
+    return cc_asm_type_make(CC_ASM_SCALAR_VOID, 0);
+}
+
+/* Stride in bytes for one subscript, or 0 when the type cannot be indexed. */
+static size_t cc_asm_type_stride(CCAsmType type) {
+    return cc_asm_type_size(cc_asm_type_index(type));
+}
+
+/* An array used as a value decays to a pointer to its first element, which may
+ * itself be an array. `int[3][4]` decays to a pointer to `int[4]`. */
+static CCAsmType cc_asm_type_decay(CCAsmType type) {
+    if (cc_asm_type_is_array(type)) {
+        type.pointer_depth = 1;
+        memmove(&type.array_dims[0], &type.array_dims[1], (type.array_dim_count - 1) * sizeof(type.array_dims[0]));
+        type.array_dim_count--;
+    }
+
+    return type;
 }
 
 static CCAsmType cc_asm_type_deref(CCAsmType type) {
-    if (type.pointer_depth == 0) {
-        return cc_asm_type_make(CC_ASM_SCALAR_VOID, 0);
+    if (type.pointer_depth > 0) {
+        type.pointer_depth--;
+        return type;
     }
 
-    return cc_asm_type_make(type.scalar, type.pointer_depth - 1);
+    if (type.array_dim_count > 0) {
+        return cc_asm_type_index(type);
+    }
+
+    return cc_asm_type_make(CC_ASM_SCALAR_VOID, 0);
 }
 
 static CCAsmType cc_asm_type_pointer_to(CCAsmType type) {
-    return cc_asm_type_make(type.scalar, type.pointer_depth + 1);
+    type.pointer_depth++;
+    return type;
 }
 
 static CCAsmType cc_asm_type_arithmetic(CCAsmType left, CCAsmType right) {
@@ -773,9 +863,20 @@ static CCAsmSymbol *cc_asm_add_symbol(CCAsmSymbol **items, size_t *count, size_t
 
 static CCAsmSymbol *cc_asm_add_local(CCAsmContext *context, const char *name, CCAsmType type) {
     CCAsmSymbol *symbol;
+    size_t size;
+    int slots;
+
+    size = cc_asm_type_size(type);
+    if (size > CC_ASM_FRAME_LIMIT) {
+        cc_asm_error(context, "local object is %zu bytes, over the %d byte frame limit", size, CC_ASM_FRAME_LIMIT);
+        slots = 1;
+    } else {
+        slots = size > 8 ? (int)((size + 7) / 8) : 1;
+    }
 
     symbol = cc_asm_add_symbol(&context->locals, &context->local_count, &context->local_capacity, name);
-    symbol->slot = context->slot_count++;
+    context->slot_count += slots;
+    symbol->slot = context->slot_count - 1;
     symbol->type = type;
     return symbol;
 }
@@ -839,7 +940,27 @@ static const CCAsmTypedef *cc_asm_lookup_typedef(const CCAsmContext *context, co
     return NULL;
 }
 
-static void cc_asm_add_typedef(CCAsmContext *context, const char *name, const char *type_text, size_t pointer_depth) {
+static bool cc_asm_declarator_has_array(const CCAstNode *declarator) {
+    size_t index;
+
+    if (declarator == NULL) {
+        return false;
+    }
+
+    for (index = 0; index < declarator->child_count; index++) {
+        if (declarator->children[index]->kind == CC_AST_ARRAY_DECLARATOR) {
+            return true;
+        }
+        if (declarator->children[index]->kind == CC_AST_DECLARATOR
+            && cc_asm_declarator_has_array(declarator->children[index])) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+static void cc_asm_add_typedef(CCAsmContext *context, const char *name, const char *type_text, size_t pointer_depth, bool is_array) {
     CCAsmTypedef *entry;
 
     if (context->typedef_count == context->typedef_capacity) {
@@ -854,6 +975,7 @@ static void cc_asm_add_typedef(CCAsmContext *context, const char *name, const ch
     entry->name = cc_duplicate_string(name);
     entry->spelled = cc_duplicate_string(type_text);
     entry->pointer_depth = pointer_depth;
+    entry->is_array = is_array;
     context->typedef_count++;
 }
 
@@ -977,7 +1099,13 @@ static void cc_asm_collect_typedefs(CCAsmContext *context) {
             }
 
             type_text = cc_asm_join_specifiers(specifiers);
-            cc_asm_add_typedef(context, declarator->text, type_text, cc_asm_declarator_pointer_depth(declarator));
+            cc_asm_add_typedef(
+                context,
+                declarator->text,
+                type_text,
+                cc_asm_declarator_pointer_depth(declarator),
+                cc_asm_declarator_has_array(declarator)
+            );
             free(type_text);
         }
     }
@@ -991,6 +1119,10 @@ static CCAsmType cc_asm_type_from_identifier(CCAsmContext *context, const char *
 
     entry = cc_asm_lookup_typedef(context, name);
     if (entry != NULL) {
+        if (entry->is_array) {
+            cc_asm_error(context, "typedefs of array types are not supported yet ('%s')", name);
+            return cc_asm_type_make(CC_ASM_SCALAR_I32, 0);
+        }
         type = cc_asm_type_from_text(context, entry->spelled);
         type.pointer_depth += entry->pointer_depth + pointer_depth;
         return type;
@@ -1006,7 +1138,10 @@ static CCAsmType cc_asm_type_from_text(CCAsmContext *context, const char *text) 
     char *copy;
     char *cursor;
     char *token;
+    char token_buffer[128];
     char *identifier;
+    size_t parsed_dims[CC_ASM_MAX_ARRAY_DIMS];
+    size_t parsed_dim_count;
     bool is_unsigned;
     bool has_base;
     size_t pointer_depth;
@@ -1014,6 +1149,7 @@ static CCAsmType cc_asm_type_from_text(CCAsmContext *context, const char *text) 
 
     copy = cc_duplicate_string(text);
     pointer_depth = 0;
+    parsed_dim_count = 0;
     is_unsigned = false;
     has_base = false;
     scalar = CC_ASM_SCALAR_I32;
@@ -1021,23 +1157,68 @@ static CCAsmType cc_asm_type_from_text(CCAsmContext *context, const char *text) 
 
     cursor = copy;
     while (*cursor != '\0') {
-        while (*cursor == ' ' || *cursor == '\t' || *cursor == '*') {
-            if (*cursor == '*') {
-                pointer_depth++;
-            }
+        while (*cursor == ' ' || *cursor == '\t') {
             cursor++;
         }
         if (*cursor == '\0') {
             break;
         }
-
-        token = cursor;
-        while (*cursor != '\0' && *cursor != ' ' && *cursor != '\t' && *cursor != '*') {
+        if (*cursor == '*') {
+            pointer_depth++;
             cursor++;
+            continue;
         }
-        if (*cursor != '\0') {
-            *cursor = '\0';
+        if (*cursor == '[') {
+            size_t total;
+            bool saw_digit;
+
             cursor++;
+            total = 0;
+            saw_digit = false;
+            while (*cursor >= '0' && *cursor <= '9') {
+                total = total * 10 + (size_t)(*cursor - '0');
+                saw_digit = true;
+                cursor++;
+            }
+            if (!saw_digit || *cursor != ']') {
+                cc_asm_error(context, "array type without a constant size is not supported yet ('%s')", text);
+                free(copy);
+                return cc_asm_type_make(CC_ASM_SCALAR_I32, 0);
+            }
+            cursor++;
+            if (parsed_dim_count >= CC_ASM_MAX_ARRAY_DIMS) {
+                cc_asm_error(context, "array type has more than %d dimensions ('%s')", CC_ASM_MAX_ARRAY_DIMS, text);
+                free(copy);
+                return cc_asm_type_make(CC_ASM_SCALAR_I32, 0);
+            }
+            if (total == 0) {
+                cc_asm_error(context, "array type with a zero-sized dimension ('%s')", text);
+                free(copy);
+                return cc_asm_type_make(CC_ASM_SCALAR_I32, 0);
+            }
+            parsed_dims[parsed_dim_count] = total;
+            parsed_dim_count++;
+            continue;
+        }
+
+        {
+            size_t token_length;
+
+            token_length = 0;
+            while (*cursor != '\0' && *cursor != ' ' && *cursor != '\t' && *cursor != '*'
+                && *cursor != '[' && *cursor != ']') {
+                if (token_length + 1 >= sizeof(token_buffer)) {
+                    cc_asm_error(context, "type name in generated IR is too long ('%s')", text);
+                    free(copy);
+                    free(identifier);
+                    return cc_asm_type_make(CC_ASM_SCALAR_I32, 0);
+                }
+                token_buffer[token_length] = *cursor;
+                token_length++;
+                cursor++;
+            }
+            token_buffer[token_length] = '\0';
+            token = token_buffer;
         }
 
         if (strcmp(token, "const") == 0 || strcmp(token, "volatile") == 0 || strcmp(token, "restrict") == 0
@@ -1100,24 +1281,48 @@ static CCAsmType cc_asm_type_from_text(CCAsmContext *context, const char *text) 
             continue;
         }
 
-        identifier = token;
+        free(identifier);
+        identifier = cc_duplicate_string(token);
     }
 
     if (!has_base && identifier != NULL) {
         CCAsmType resolved_type;
 
         resolved_type = cc_asm_type_from_identifier(context, identifier, pointer_depth);
+        free(identifier);
+        if (parsed_dim_count > 0) {
+            if (resolved_type.array_dim_count > 0) {
+                cc_asm_error(context, "array of a typedef'd array is not supported yet ('%s')", text);
+            } else {
+                memcpy(resolved_type.array_dims, parsed_dims, parsed_dim_count * sizeof(parsed_dims[0]));
+                resolved_type.array_dim_count = parsed_dim_count;
+            }
+        }
         free(copy);
+        if (cc_asm_type_size_overflowed(resolved_type)) {
+            cc_asm_error(context, "array type is too large ('%s')", text);
+        }
         return resolved_type;
     }
 
     free(copy);
+    free(identifier);
 
     if (!has_base) {
         return cc_asm_type_make(CC_ASM_SCALAR_VOID, pointer_depth);
     }
 
-    return cc_asm_type_make(scalar, pointer_depth);
+    {
+        CCAsmType type;
+
+        type = cc_asm_type_make(scalar, pointer_depth);
+        memcpy(type.array_dims, parsed_dims, parsed_dim_count * sizeof(parsed_dims[0]));
+        type.array_dim_count = parsed_dim_count;
+        if (cc_asm_type_size_overflowed(type)) {
+            cc_asm_error(context, "array type is too large ('%s')", text);
+        }
+        return type;
+    }
 }
 
 static const char *cc_asm_double_label(CCAsmContext *context, double value) {
@@ -1220,7 +1425,9 @@ static void cc_asm_load_integer_into(CCAsmContext *context, CCAsmSlice operand, 
     size = cc_asm_type_size(type);
     memory = cc_asm_symbol_memory(symbol);
 
-    if (type.pointer_depth > 0) {
+    if (cc_asm_type_is_array(type)) {
+        cc_asm_emit_line(&context->output, "  leaq %s, %s", memory, CC_ASM_INT_REGISTERS[register_index]);
+    } else if (type.pointer_depth > 0) {
         cc_asm_emit_line(&context->output, "  movq %s, %s", memory, CC_ASM_INT_REGISTERS[register_index]);
     } else {
         switch (size) {
@@ -1356,7 +1563,7 @@ static CCAsmType cc_asm_operand_type(CCAsmContext *context, CCAsmSlice operand) 
         return cc_asm_type_make(CC_ASM_SCALAR_I64, 0);
     }
 
-    type = symbol->type;
+    type = cc_asm_type_decay(symbol->type);
     return type;
 }
 
@@ -1376,20 +1583,52 @@ static CCAsmSymbol *cc_asm_require_local(CCAsmContext *context, const char *name
  * a symbol. Leaves the effective address in %r10. */
 typedef struct {
     char *base;
-    char *index;
+    char **indices;
+    size_t index_count;
     bool dereference;
 } CCAsmPlace;
 
 static void cc_asm_place_free(CCAsmPlace *place) {
+    size_t index;
+
     free(place->base);
-    free(place->index);
+    for (index = 0; index < place->index_count; index++) {
+        free(place->indices[index]);
+    }
+    free(place->indices);
     memset(place, 0, sizeof(*place));
+}
+
+static bool cc_asm_place_add_index(CCAsmContext *context, CCAsmPlace *place, const char *start, const char *end) {
+    char **grown;
+    CCAsmSlice slice;
+    char *text;
+
+    grown = realloc(place->indices, (place->index_count + 1) * sizeof(place->indices[0]));
+    if (grown == NULL) {
+        cc_asm_error(context, "out of memory while reading a subscript");
+        return false;
+    }
+    place->indices = grown;
+
+    slice.start = start;
+    slice.end = end;
+    cc_asm_trim(&slice);
+    if (slice.start >= slice.end) {
+        cc_asm_error(context, "empty subscript in generated IR");
+        return false;
+    }
+
+    text = cc_asm_slice_dup(slice);
+    place->indices[place->index_count] = text;
+    place->index_count++;
+    return true;
 }
 
 static bool cc_asm_parse_place(CCAsmContext *context, CCAsmSlice text, CCAsmPlace *place) {
     CCAsmSlice trimmed;
     char *text_copy;
-    char *bracket;
+    char *cursor;
 
     memset(place, 0, sizeof(*place));
     trimmed = text;
@@ -1403,20 +1642,39 @@ static bool cc_asm_parse_place(CCAsmContext *context, CCAsmSlice text, CCAsmPlac
         return true;
     }
 
-    bracket = strchr(text_copy, '[');
-    if (bracket != NULL) {
-        char *closing;
+    cursor = strchr(text_copy, '[');
+    if (cursor != NULL) {
+        CCAsmSlice base_slice;
 
-        closing = strrchr(text_copy, ']');
-        if (closing == NULL || closing < bracket) {
+        base_slice.start = text_copy;
+        base_slice.end = cursor;
+        cc_asm_trim(&base_slice);
+        place->base = cc_asm_slice_dup(base_slice);
+
+        while (*cursor == '[') {
+            char *closing;
+
+            closing = strchr(cursor + 1, ']');
+            if (closing == NULL) {
+                free(text_copy);
+                cc_asm_place_free(place);
+                cc_asm_error(context, "malformed subscript place in generated IR");
+                return false;
+            }
+            *closing = '\0';
+            if (!cc_asm_place_add_index(context, place, cursor + 1, closing)) {
+                free(text_copy);
+                cc_asm_place_free(place);
+                return false;
+            }
+            cursor = closing + 1;
+        }
+        if (*cursor != '\0') {
             free(text_copy);
+            cc_asm_place_free(place);
             cc_asm_error(context, "malformed subscript place in generated IR");
             return false;
         }
-        *bracket = '\0';
-        *closing = '\0';
-        place->base = cc_duplicate_string(text_copy);
-        place->index = cc_duplicate_string(bracket + 1);
         free(text_copy);
         return true;
     }
@@ -1434,36 +1692,38 @@ static bool cc_asm_parse_place(CCAsmContext *context, CCAsmSlice text, CCAsmPlac
 /* Type of the object a place names, used for stores and for addr. */
 static CCAsmType cc_asm_place_object_type(CCAsmContext *context, const CCAsmPlace *place) {
     const CCAsmSymbol *symbol;
+    CCAsmType type;
+    size_t index;
 
     symbol = cc_asm_lookup_symbol(context, place->base);
     if (symbol == NULL) {
         return cc_asm_type_make(CC_ASM_SCALAR_I64, 0);
     }
 
-    if (place->index != NULL || place->dereference) {
-        return cc_asm_type_deref(symbol->type);
+    type = symbol->type;
+    if (place->dereference) {
+        type = cc_asm_type_deref(type);
+    }
+    for (index = 0; index < place->index_count; index++) {
+        type = cc_asm_type_index(type);
     }
 
-    return symbol->type;
+    return type;
 }
 
 /* Type loaded by the IR 'load' instruction. The IR names an address
- * expression there, so a bare symbol means "the pointee of this value". */
+ * expression there, so an array decays to the address it starts at. */
 static CCAsmType cc_asm_place_load_type(CCAsmContext *context, const CCAsmPlace *place) {
-    const CCAsmSymbol *symbol;
-
-    symbol = cc_asm_lookup_symbol(context, place->base);
-    if (symbol == NULL) {
-        return cc_asm_type_make(CC_ASM_SCALAR_I64, 0);
-    }
-
-    return cc_asm_type_deref(symbol->type);
+    return cc_asm_type_decay(cc_asm_place_object_type(context, place));
 }
 
+/* Leaves the effective address of the place in %r10. A bare array object
+ * addresses through lea; a pointer variable addresses through its value. */
 static void cc_asm_place_address(CCAsmContext *context, const CCAsmPlace *place, bool address_is_value) {
     const CCAsmSymbol *symbol;
+    CCAsmType type;
     char *memory;
-    size_t size;
+    size_t index;
 
     symbol = cc_asm_lookup_symbol(context, place->base);
     if (symbol == NULL) {
@@ -1471,56 +1731,75 @@ static void cc_asm_place_address(CCAsmContext *context, const CCAsmPlace *place,
         return;
     }
 
-    if (place->dereference) {
-        memory = cc_asm_symbol_memory(symbol);
-        cc_asm_emit_line(&context->output, "  movq %s, %%r10", memory);
-        free(memory);
-        return;
-    }
-
-    if (place->index != NULL) {
-        size = cc_asm_type_size(cc_asm_type_deref(symbol->type));
-        if (size == 0) {
-            size = 8;
-        }
-
-        memory = cc_asm_symbol_memory(symbol);
-        cc_asm_emit_line(&context->output, "  movq %s, %%r10", memory);
-        free(memory);
-
-        {
-            CCAsmSlice index_slice;
-            CCAsmLiteral literal;
-
-            index_slice.start = place->index;
-            index_slice.end = place->index + strlen(place->index);
-            cc_asm_trim(&index_slice);
-            cc_asm_parse_literal(index_slice, &literal);
-            if (literal.kind == CC_ASM_LITERAL_INTEGER) {
-                cc_asm_emit_line(&context->output, "  movabsq $%lld, %%r11", literal.integer);
-                cc_asm_literal_free(&literal);
-            } else {
-                cc_asm_literal_free(&literal);
-                cc_asm_load_integer_into(context, index_slice, 6);
-            }
-        }
-
-        cc_asm_emit_line(&context->output, "  imulq $%zu, %%r11, %%r11", size);
-        cc_asm_emit_line(&context->output, "  addq %%r11, %%r10");
-        return;
-    }
-
     memory = cc_asm_symbol_memory(symbol);
-    if (address_is_value) {
+    type = symbol->type;
+
+    if (place->dereference) {
         cc_asm_emit_line(&context->output, "  movq %s, %%r10", memory);
+        free(memory);
+        type = cc_asm_type_deref(symbol->type);
+    } else if (place->index_count == 0) {
+        if (address_is_value && !cc_asm_type_is_array(type)) {
+            cc_asm_emit_line(&context->output, "  movq %s, %%r10", memory);
+        } else {
+            cc_asm_emit_line(&context->output, "  leaq %s, %%r10", memory);
+        }
+        free(memory);
+        return;
     } else {
-        cc_asm_emit_line(&context->output, "  leaq %s, %%r10", memory);
+        if (cc_asm_type_is_array(type)) {
+            cc_asm_emit_line(&context->output, "  leaq %s, %%r10", memory);
+        } else if (type.pointer_depth > 0) {
+            cc_asm_emit_line(&context->output, "  movq %s, %%r10", memory);
+        } else {
+            free(memory);
+            cc_asm_error(context, "x86-64 backend cannot index '%s', it is not an array or pointer", place->base);
+            return;
+        }
+        free(memory);
     }
-    free(memory);
+
+    for (index = 0; index < place->index_count; index++) {
+        CCAsmSlice index_slice;
+        CCAsmLiteral literal;
+        size_t stride;
+
+        stride = cc_asm_type_stride(type);
+        if (stride == 0) {
+            cc_asm_error(context, "x86-64 backend cannot index '%s' past its last dimension", place->base);
+            return;
+        }
+
+        index_slice.start = place->indices[index];
+        index_slice.end = place->indices[index] + strlen(place->indices[index]);
+        cc_asm_trim(&index_slice);
+        cc_asm_parse_literal(index_slice, &literal);
+        if (literal.kind == CC_ASM_LITERAL_INTEGER) {
+            cc_asm_emit_line(&context->output, "  movabsq $%lld, %%r11", literal.integer);
+            cc_asm_literal_free(&literal);
+        } else {
+            cc_asm_literal_free(&literal);
+            cc_asm_load_integer_into(context, index_slice, 6);
+        }
+
+        if (stride != 1) {
+            cc_asm_emit_line(&context->output, "  imulq $%zu, %%r11, %%r11", stride);
+        }
+        cc_asm_emit_line(&context->output, "  addq %%r11, %%r10");
+        type = cc_asm_type_index(type);
+    }
 }
 
 static void cc_asm_load_place(CCAsmContext *context, const CCAsmPlace *place, CCAsmType type) {
     size_t size;
+
+    if (cc_asm_type_is_array(cc_asm_place_object_type(context, place))) {
+        cc_asm_place_address(context, place, false);
+        if (!context->failed) {
+            cc_asm_emit_line(&context->output, "  movq %%r10, %%rax");
+        }
+        return;
+    }
 
     cc_asm_place_address(context, place, true);
     if (context->failed) {
@@ -1563,6 +1842,11 @@ static void cc_asm_load_place(CCAsmContext *context, const CCAsmPlace *place, CC
 
 static void cc_asm_store_place(CCAsmContext *context, const CCAsmPlace *place, CCAsmType type, bool from_float) {
     size_t size;
+
+    if (cc_asm_type_is_array(cc_asm_place_object_type(context, place))) {
+        cc_asm_error(context, "x86-64 backend cannot assign to an array");
+        return;
+    }
 
     cc_asm_place_address(context, place, false);
     if (context->failed) {
@@ -2046,7 +2330,9 @@ static void cc_asm_emit_call(CCAsmContext *context, CCAsmSymbol *destination, CC
 
                 target = integer_index;
                 memory = cc_asm_symbol_memory(symbol);
-                if (symbol->type.pointer_depth > 0 || cc_asm_type_size(symbol->type) == 8) {
+                if (cc_asm_type_is_array(symbol->type)) {
+                    cc_asm_emit_line(&context->output, "  leaq %s, %s", memory, CC_ASM_INT_ARGUMENTS[target]);
+                } else if (symbol->type.pointer_depth > 0 || cc_asm_type_size(symbol->type) == 8) {
                     cc_asm_emit_line(&context->output, "  movq %s, %s", memory, CC_ASM_INT_ARGUMENTS[target]);
                 } else if (cc_asm_type_size(symbol->type) == 4) {
                     if (cc_asm_type_is_unsigned(symbol->type)) {
@@ -2458,60 +2744,6 @@ static bool cc_asm_is_place_text(const char *text) {
     return false;
 }
 
-static bool cc_asm_declarator_is_array(const CCAstNode *declarator) {
-    size_t index;
-
-    if (declarator == NULL) {
-        return false;
-    }
-
-    for (index = 0; index < declarator->child_count; index++) {
-        if (declarator->children[index]->kind == CC_AST_ARRAY_DECLARATOR) {
-            return true;
-        }
-        if (declarator->children[index]->kind == CC_AST_DECLARATOR
-            && cc_asm_declarator_is_array(declarator->children[index])) {
-            return true;
-        }
-    }
-
-    return false;
-}
-
-static bool cc_asm_declares_array(const CCAstNode *node, const char *name) {
-    size_t index;
-
-    if (node == NULL || name == NULL) {
-        return false;
-    }
-
-    if (node->kind == CC_AST_DECLARATION) {
-        size_t child_index;
-
-        for (child_index = 1; child_index < node->child_count; child_index++) {
-            const CCAstNode *init_declarator;
-
-            init_declarator = node->children[child_index];
-            if (init_declarator->kind != CC_AST_INIT_DECLARATOR || init_declarator->child_count == 0) {
-                continue;
-            }
-            if (init_declarator->children[0]->text != NULL
-                && strcmp(init_declarator->children[0]->text, name) == 0
-                && cc_asm_declarator_is_array(init_declarator->children[0])) {
-                return true;
-            }
-        }
-    }
-
-    for (index = 0; index < node->child_count; index++) {
-        if (cc_asm_declares_array(node->children[index], name)) {
-            return true;
-        }
-    }
-
-    return false;
-}
-
 static void cc_asm_prescan_body(CCAsmContext *context, char **lines, size_t line_count) {
     size_t index;
 
@@ -2567,12 +2799,6 @@ static void cc_asm_prescan_body(CCAsmContext *context, char **lines, size_t line
 
             name_text = cc_asm_slice_dup(name);
             type_string = cc_asm_slice_dup(type_text);
-            if (cc_asm_declares_array(context->function_node, name_text)) {
-                cc_asm_error(context, "x86-64 backend does not support local arrays yet ('%s')", name_text);
-                free(name_text);
-                free(type_string);
-                return;
-            }
             if (cc_asm_lookup_symbol(context, name_text) == NULL) {
                 CCAsmSymbol *symbol;
 
@@ -2800,8 +3026,8 @@ static void cc_asm_emit_function(CCAsmContext *context, CCAsmSlice signature, ch
     if (frame_size % 16 != 0) {
         frame_size = (frame_size + 15) / 16 * 16;
     }
-    if (frame_size > 2048) {
-        cc_asm_error(context, "x86-64 backend frame for '%s' exceeds the %d byte slot limit", name, 2048);
+    if (frame_size > CC_ASM_FRAME_LIMIT) {
+        cc_asm_error(context, "x86-64 backend frame for '%s' exceeds the %d byte slot limit", name, CC_ASM_FRAME_LIMIT);
         free(name);
         return;
     }
