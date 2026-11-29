@@ -1,28 +1,11 @@
 #ifndef CCOMPILER_LEXER_H
 #define CCOMPILER_LEXER_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdio.h>
 
-#include "ccompiler/token.h"
-
-typedef struct {
-    const char *path;
-    const char *text;
-    size_t length;
-} CCSourceView;
-
-typedef enum {
-    CC_DIAGNOSTIC_ERROR,
-    CC_DIAGNOSTIC_WARNING
-} CCDiagnosticSeverity;
-
-typedef struct {
-    CCSpan span;
-    char *path;
-    char *message;
-    CCDiagnosticSeverity severity;
-} CCDiagnostic;
+#include "ccompiler/diagnostic.h"
 
 typedef struct {
     CCToken *items;
@@ -31,24 +14,16 @@ typedef struct {
 } CCTokenBuffer;
 
 typedef struct {
-    CCDiagnostic *items;
-    size_t count;
-    size_t capacity;
-} CCDiagnosticBuffer;
-
-typedef struct {
     CCSourceView source;
     CCTokenBuffer tokens;
     CCDiagnosticBuffer diagnostics;
 } CCLexResult;
 
+/* Character classes for C identifiers. */
+bool cc_is_identifier_start(char ch);
+bool cc_is_identifier_part(char ch);
+
 void cc_lex_source(const CCSourceView *source, CCLexResult *result);
 void cc_lex_result_free(CCLexResult *result);
-void cc_print_diagnostics(
-    FILE *out,
-    const CCSourceView *source,
-    const CCDiagnostic *diagnostics,
-    size_t diagnostic_count
-);
 
 #endif

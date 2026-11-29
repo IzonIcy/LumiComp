@@ -61,6 +61,7 @@ test: $(TARGET)
 	sh tests/assembly_e2e.sh
 	sh tests/array_diff.sh
 	sh tests/float_diff.sh
+	sh tests/regression_diff.sh
 	sh tests/clang_diff.sh
 
 analyze:

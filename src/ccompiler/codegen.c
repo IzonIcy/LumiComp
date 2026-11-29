@@ -9,12 +9,6 @@
 #include <string.h>
 
 typedef struct {
-    char *data;
-    size_t length;
-    size_t capacity;
-} CCStringBuilder;
-
-typedef struct {
     char *break_label;
     char *continue_label;
 } CCControlContext;
@@ -24,10 +18,20 @@ typedef struct {
     char *emitted_name;
 } CCNameBinding;
 
+/* The spelled type a typedef name stands for. Kept beside the local names so a
+ * block-scope typedef is visible exactly where the declaration is. */
+typedef struct {
+    char *name;
+    char *spelled;
+} CCTypedefBinding;
+
 typedef struct {
     CCNameBinding *bindings;
     size_t count;
     size_t capacity;
+    CCTypedefBinding *typedefs;
+    size_t typedef_count;
+    size_t typedef_capacity;
 } CCNameScope;
 
 typedef struct {
@@ -54,99 +58,13 @@ typedef struct {
     const char *current_function_name;
 } CCCodegenContext;
 
-static void cc_builder_append_range(CCStringBuilder *builder, const char *text, size_t length) {
-    size_t required;
-
-    required = builder->length + length + 1;
-    if (required > builder->capacity) {
-        size_t new_capacity;
-
-        new_capacity = builder->capacity == 0 ? 128 : builder->capacity;
-        while (new_capacity < required) {
-            new_capacity *= 2;
-        }
-
-        builder->data = cc_reallocate_or_die(builder->data, new_capacity);
-        builder->capacity = new_capacity;
-    }
-
-    memcpy(builder->data + builder->length, text, length);
-    builder->length += length;
-    builder->data[builder->length] = '\0';
-}
-
-static void cc_builder_append_cstring(CCStringBuilder *builder, const char *text) {
-    cc_builder_append_range(builder, text, strlen(text));
-}
-
-static void cc_builder_append_char(CCStringBuilder *builder, char ch) {
-    cc_builder_append_range(builder, &ch, 1);
-}
-
-static char *cc_builder_take_string(CCStringBuilder *builder) {
-    char *data;
-
-    if (builder->data == NULL) {
-        data = cc_duplicate_string("");
-    } else {
-        data = builder->data;
-    }
-
-    builder->data = NULL;
-    builder->length = 0;
-    builder->capacity = 0;
-    return data;
-}
-
-static void cc_grow_diagnostic_buffer(CCDiagnosticBuffer *buffer) {
-    size_t new_capacity;
-
-    new_capacity = buffer->capacity == 0 ? 8 : buffer->capacity * 2;
-    buffer->items = cc_reallocate_or_die(buffer->items, new_capacity * sizeof(*buffer->items));
-    buffer->capacity = new_capacity;
-}
 
 static void cc_add_diagnostic(CCCodegenContext *context, CCSpan span, const char *format, ...) {
-    char stack_buffer[256];
-    char *message;
-    int needed;
     va_list args;
-    va_list copy;
-
-    if (!cc_diagnostic_buffer_can_add(&context->diagnostics, CC_DIAGNOSTIC_ERROR)) {
-        return;
-    }
-
-    if (context->diagnostics.count == context->diagnostics.capacity) {
-        cc_grow_diagnostic_buffer(&context->diagnostics);
-    }
 
     va_start(args, format);
-    va_copy(copy, args);
-    needed = vsnprintf(stack_buffer, sizeof(stack_buffer), format, args);
+    cc_diagnostic_buffer_vadd(&context->diagnostics, span, context->parse_result->source.length, NULL, format, args);
     va_end(args);
-
-    if (needed < 0) {
-        va_end(copy);
-        message = cc_duplicate_string("diagnostic formatting failure");
-    } else if ((size_t)needed < sizeof(stack_buffer)) {
-        va_end(copy);
-        message = cc_duplicate_string(stack_buffer);
-    } else {
-        message = cc_reallocate_or_die(NULL, (size_t)needed + 1);
-        vsnprintf(message, (size_t)needed + 1, format, copy);
-        va_end(copy);
-    }
-
-    if (span.length == 0 && span.offset < context->parse_result->source.length) {
-        span.length = 1;
-    }
-
-    context->diagnostics.items[context->diagnostics.count].span = span;
-    context->diagnostics.items[context->diagnostics.count].path = NULL;
-    context->diagnostics.items[context->diagnostics.count].message = message;
-    context->diagnostics.items[context->diagnostics.count].severity = CC_DIAGNOSTIC_ERROR;
-    context->diagnostics.count++;
 }
 
 static void cc_emit_line(CCCodegenContext *context, const char *format, ...) {
@@ -190,18 +108,8 @@ static char *cc_new_label(CCCodegenContext *context, const char *prefix) {
     return cc_format_string("%s.%zu", prefix, context->label_counter++);
 }
 
-static void cc_grow_control_stack(CCCodegenContext *context) {
-    size_t new_capacity;
-
-    new_capacity = context->control_capacity == 0 ? 4 : context->control_capacity * 2;
-    context->control_stack = cc_reallocate_or_die(context->control_stack, new_capacity * sizeof(*context->control_stack));
-    context->control_capacity = new_capacity;
-}
-
 static void cc_push_control(CCCodegenContext *context, char *break_label, char *continue_label) {
-    if (context->control_count == context->control_capacity) {
-        cc_grow_control_stack(context);
-    }
+    CC_GROW(context->control_stack, context->control_count, context->control_capacity, 4);
 
     context->control_stack[context->control_count].break_label = break_label;
     context->control_stack[context->control_count].continue_label = continue_label;
@@ -228,26 +136,8 @@ static const char *cc_current_break_label(const CCCodegenContext *context) {
     return NULL;
 }
 
-static void cc_grow_name_scopes(CCCodegenContext *context) {
-    size_t new_capacity;
-
-    new_capacity = context->name_scope_capacity == 0 ? 4 : context->name_scope_capacity * 2;
-    context->name_scopes = cc_reallocate_or_die(context->name_scopes, new_capacity * sizeof(*context->name_scopes));
-    context->name_scope_capacity = new_capacity;
-}
-
-static void cc_grow_name_bindings(CCNameScope *scope) {
-    size_t new_capacity;
-
-    new_capacity = scope->capacity == 0 ? 8 : scope->capacity * 2;
-    scope->bindings = cc_reallocate_or_die(scope->bindings, new_capacity * sizeof(*scope->bindings));
-    scope->capacity = new_capacity;
-}
-
 static void cc_push_name_scope(CCCodegenContext *context) {
-    if (context->name_scope_count == context->name_scope_capacity) {
-        cc_grow_name_scopes(context);
-    }
+    CC_GROW(context->name_scopes, context->name_scope_count, context->name_scope_capacity, 4);
 
     memset(&context->name_scopes[context->name_scope_count], 0, sizeof(context->name_scopes[0]));
     context->name_scope_count++;
@@ -268,8 +158,13 @@ static void cc_pop_name_scope(CCCodegenContext *context) {
         free(scope->bindings[index].source_name);
         free(scope->bindings[index].emitted_name);
     }
+    for (index = 0; index < scope->typedef_count; index++) {
+        free(scope->typedefs[index].name);
+        free(scope->typedefs[index].spelled);
+    }
 
     free(scope->bindings);
+    free(scope->typedefs);
     memset(scope, 0, sizeof(*scope));
 }
 
@@ -324,14 +219,117 @@ static char *cc_bind_local_name(CCCodegenContext *context, const char *source_na
         emitted_name = cc_format_string("%s.%zu", source_name, context->unique_name_counter++);
     }
 
-    if (scope->count == scope->capacity) {
-        cc_grow_name_bindings(scope);
-    }
+    CC_GROW(scope->bindings, scope->count, scope->capacity, 8);
 
     scope->bindings[scope->count].source_name = cc_duplicate_string(source_name);
     scope->bindings[scope->count].emitted_name = cc_duplicate_string(emitted_name);
     scope->count++;
     return emitted_name;
+}
+
+/* The spelled type a typedef name refers to, or NULL. A scope that binds the
+ * name as an object shadows the typedef, the way C scoping works. */
+static const char *cc_lookup_typedef_spelling(const CCCodegenContext *context, const char *name) {
+    size_t scope_index;
+
+    if (name == NULL) {
+        return NULL;
+    }
+
+    for (scope_index = context->name_scope_count; scope_index > 0; scope_index--) {
+        const CCNameScope *scope;
+        size_t index;
+
+        scope = &context->name_scopes[scope_index - 1];
+        for (index = 0; index < scope->count; index++) {
+            if (strcmp(scope->bindings[index].source_name, name) == 0) {
+                return NULL;
+            }
+        }
+        for (index = 0; index < scope->typedef_count; index++) {
+            if (strcmp(scope->typedefs[index].name, name) == 0) {
+                return scope->typedefs[index].spelled;
+            }
+        }
+    }
+
+    return NULL;
+}
+
+static void cc_bind_typedef_name(CCCodegenContext *context, const char *name, const char *spelled) {
+    CCNameScope *scope;
+
+    if (name == NULL || name[0] == '\0' || spelled == NULL) {
+        return;
+    }
+
+    scope = cc_current_name_scope(context);
+    if (scope == NULL) {
+        return;
+    }
+
+    CC_GROW(scope->typedefs, scope->typedef_count, scope->typedef_capacity, 8);
+
+    scope->typedefs[scope->typedef_count].name = cc_duplicate_string(name);
+    scope->typedefs[scope->typedef_count].spelled = cc_duplicate_string(spelled);
+    scope->typedef_count++;
+}
+
+/* Replaces every typedef name in a spelled type with the type it stands for. */
+static char *cc_resolve_typedef_names(CCCodegenContext *context, const char *text) {
+    CCStringBuilder builder;
+    const char *cursor;
+    bool replaced;
+
+    memset(&builder, 0, sizeof(builder));
+    replaced = false;
+    cursor = text;
+    while (*cursor != '\0') {
+        const char *start;
+        char *word;
+        const char *spelled;
+
+        while (*cursor == ' ' || *cursor == '\t') {
+            cursor++;
+        }
+        start = cursor;
+        while (*cursor != '\0' && *cursor != ' ' && *cursor != '\t') {
+            cursor++;
+        }
+        if (cursor == start) {
+            break;
+        }
+
+        word = cc_duplicate_range(start, (size_t)(cursor - start));
+        spelled = cc_lookup_typedef_spelling(context, word);
+        if (builder.data != NULL) {
+            cc_builder_append_char(&builder, ' ');
+        }
+        cc_builder_append_cstring(&builder, spelled == NULL ? word : spelled);
+        if (spelled != NULL) {
+            replaced = true;
+        }
+        free(word);
+    }
+
+    if (!replaced) {
+        free(builder.data);
+        return cc_duplicate_string(text);
+    }
+
+    return cc_builder_take_string(&builder);
+}
+
+/* A typedef name in a declaration is replaced by the type it names, so the IR
+ * carries only spelled types. */
+static char *cc_render_base_type(CCCodegenContext *context, const CCAstNode *specifiers) {
+    char *joined;
+    char *resolved;
+
+    joined = cc_ast_join_specifiers(specifiers);
+    resolved = cc_resolve_typedef_names(context, joined);
+    free(joined);
+    return resolved;
 }
 
 static const char *cc_current_continue_label(const CCCodegenContext *context) {
@@ -364,24 +362,6 @@ static char *cc_default_label_name(const CCAstNode *statement) {
 
 #include "codegen_switch.inc"
 
-static bool cc_specifiers_contain_text(const CCAstNode *specifiers, const char *text) {
-    size_t index;
-
-    if (specifiers == NULL) {
-        return false;
-    }
-
-    for (index = 0; index < specifiers->child_count; index++) {
-        const CCAstNode *child;
-
-        child = specifiers->children[index];
-        if (child->text != NULL && strcmp(child->text, text) == 0) {
-            return true;
-        }
-    }
-
-    return false;
-}
 
 static const CCAstNode *cc_find_parameter_list(const CCAstNode *declarator) {
     size_t index;
@@ -456,49 +436,6 @@ static void cc_collect_declarator_shape(const CCAstNode *declarator, CCDeclarato
     }
 }
 
-static char *cc_join_specifiers(const CCAstNode *specifiers, bool drop_storage) {
-    CCStringBuilder builder;
-    size_t index;
-    bool first;
-
-    memset(&builder, 0, sizeof(builder));
-    first = true;
-
-    if (specifiers != NULL) {
-        for (index = 0; index < specifiers->child_count; index++) {
-            const CCAstNode *child;
-            bool skip;
-
-            child = specifiers->children[index];
-            if (child->text == NULL) {
-                continue;
-            }
-
-            skip = drop_storage
-                && (strcmp(child->text, "typedef") == 0
-                    || strcmp(child->text, "static") == 0
-                    || strcmp(child->text, "extern") == 0
-                    || strcmp(child->text, "register") == 0
-                    || strcmp(child->text, "auto") == 0
-                    || strcmp(child->text, "inline") == 0);
-            if (skip) {
-                continue;
-            }
-
-            if (!first) {
-                cc_builder_append_char(&builder, ' ');
-            }
-            cc_builder_append_cstring(&builder, child->text);
-            first = false;
-        }
-    }
-
-    if (builder.data == NULL) {
-        return cc_duplicate_string("int");
-    }
-
-    return cc_builder_take_string(&builder);
-}
 
 /* An array keeps its dimensions in the IR so the backend can compute strides.
  * A parameter or a return type decays to a pointer, the way C does. */
@@ -514,7 +451,7 @@ static char *cc_render_declarator_type(
     size_t index;
     size_t star_count;
 
-    base_type = cc_join_specifiers(specifiers, true);
+    base_type = cc_render_base_type(context, specifiers);
     memset(&shape, 0, sizeof(shape));
     shape.sizes_known = true;
     cc_collect_declarator_shape(declarator, &shape);
@@ -550,6 +487,45 @@ static char *cc_render_declarator_type(
     free(base_type);
     return cc_builder_take_string(&builder);
 }
+
+/* Records the type each name in a typedef declaration stands for, in the scope
+ * the declaration sits in. The spelled type is already resolved, so a chain of
+ * typedefs ends at a type the backend knows. */
+static void cc_register_typedefs(CCCodegenContext *context, const CCAstNode *specifiers, const CCAstNode *declaration) {
+    CCDeclaratorShape shape;
+    size_t index;
+
+    for (index = 1; index < declaration->child_count; index++) {
+        const CCAstNode *init_declarator;
+        const CCAstNode *declarator;
+        char *spelled;
+
+        init_declarator = declaration->children[index];
+        if (init_declarator->kind != CC_AST_INIT_DECLARATOR || init_declarator->child_count == 0) {
+            continue;
+        }
+
+        declarator = init_declarator->children[0];
+        if (declarator->kind != CC_AST_DECLARATOR || declarator->text == NULL) {
+            continue;
+        }
+
+        /* A typedef of an array type names dims that belong after the
+         * declarator's own, which spelled text cannot express; the IR keeps the
+         * name and the backend reports that it cannot resolve it. */
+        memset(&shape, 0, sizeof(shape));
+        shape.sizes_known = true;
+        cc_collect_declarator_shape(declarator, &shape);
+        if (shape.dim_count > 0 || shape.too_many_dims) {
+            continue;
+        }
+
+        spelled = cc_render_declarator_type(context, specifiers, declarator, false);
+        cc_bind_typedef_name(context, declarator->text, spelled);
+        free(spelled);
+    }
+}
+
 
 static char *cc_render_type_name_node(CCCodegenContext *context, const CCAstNode *type_name) {
     const CCAstNode *specifiers;
@@ -683,6 +659,12 @@ static bool cc_is_assignment_operator(const char *text) {
 
 static char *cc_codegen_expression(CCCodegenContext *context, const CCAstNode *expression);
 static void cc_codegen_compound_statement(CCCodegenContext *context, const CCAstNode *statement, bool push_scope);
+static char *cc_render_declarator_type(
+    CCCodegenContext *context,
+    const CCAstNode *specifiers,
+    const CCAstNode *declarator,
+    bool decay_arrays
+);
 
 static char *cc_codegen_place_expression(CCCodegenContext *context, const CCAstNode *expression) {
     if (expression == NULL) {
@@ -1025,7 +1007,8 @@ static void cc_codegen_declaration(CCCodegenContext *context, const CCAstNode *d
     size_t index;
 
     specifiers = declaration->child_count > 0 ? declaration->children[0] : NULL;
-    if (cc_specifiers_contain_text(specifiers, "typedef")) {
+    if (cc_ast_specifiers_contain_text(specifiers, "typedef")) {
+        cc_register_typedefs(context, specifiers, declaration);
         return;
     }
 
@@ -1620,6 +1603,7 @@ void cc_codegen_translation_unit(const CCParseResult *parse_result, CCCodegenRes
     memset(&context, 0, sizeof(context));
     memset(result, 0, sizeof(*result));
     context.parse_result = parse_result;
+    cc_push_name_scope(&context);
 
     if (parse_result->translation_unit != NULL) {
         for (index = 0; index < parse_result->translation_unit->child_count; index++) {

@@ -1,10 +1,10 @@
-func mix(seed: ulong, scale: double) -> ulong
+func mix(seed: unsigned long, scale: double) -> unsigned long
 entry:
   var message : const char *
   message = u8"lexer demo\n"
   var suffix : const char
   suffix = 65
-  var flags : ulong
+  var flags : unsigned long
   flags = 811
   var ratio : double
   t0 = add .125e+2, 0x1.fp3
@@ -27,7 +27,7 @@ for.body.1:
   cjump t8, if.then.4, if.end.5
 if.then.4:
   t9 = load message[i]
-  t10 = cast ulong, t9
+  t10 = cast unsigned long, t9
   t11 = bitxor seed, t10
   seed = t11
   jump if.end.5
@@ -43,7 +43,7 @@ cond.then.6:
   jump cond.end.8
 cond.else.7:
   t13 = add ratio, suffix
-  t14 = cast ulong, t13
+  t14 = cast unsigned long, t13
   t12 = t14
   jump cond.end.8
 cond.end.8:

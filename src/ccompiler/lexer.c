@@ -141,22 +141,6 @@ static const CCPunctuatorEntry cc_punctuator_table[] = {
 
 
 
-static void cc_grow_token_buffer(CCTokenBuffer *buffer) {
-    size_t new_capacity;
-
-    new_capacity = buffer->capacity == 0 ? 64 : buffer->capacity * 2;
-    buffer->items = cc_reallocate_or_die(buffer->items, new_capacity * sizeof(*buffer->items));
-    buffer->capacity = new_capacity;
-}
-
-static void cc_grow_diagnostic_buffer(CCDiagnosticBuffer *buffer) {
-    size_t new_capacity;
-
-    new_capacity = buffer->capacity == 0 ? 16 : buffer->capacity * 2;
-    buffer->items = cc_reallocate_or_die(buffer->items, new_capacity * sizeof(*buffer->items));
-    buffer->capacity = new_capacity;
-}
-
 static bool cc_at_end(const CCLexer *lexer) {
     return lexer->offset >= lexer->source.length;
 }
@@ -221,9 +205,7 @@ static char cc_advance(CCLexer *lexer) {
 }
 
 static void cc_add_token(CCLexer *lexer, CCTokenKind kind, CCSpan start) {
-    if (lexer->tokens.count == lexer->tokens.capacity) {
-        cc_grow_token_buffer(&lexer->tokens);
-    }
+    CC_GROW(lexer->tokens.items, lexer->tokens.count, lexer->tokens.capacity, 64);
 
     lexer->tokens.items[lexer->tokens.count].kind = kind;
     lexer->tokens.items[lexer->tokens.count].span = cc_span_from_start(lexer, start);
@@ -231,60 +213,22 @@ static void cc_add_token(CCLexer *lexer, CCTokenKind kind, CCSpan start) {
 }
 
 static void cc_add_diagnostic(CCLexer *lexer, CCSpan span, const char *format, ...) {
-    char small_buffer[256];
-    char *message;
-    int needed;
     va_list args;
-    va_list copy;
-
-    if (!cc_diagnostic_buffer_can_add(&lexer->diagnostics, CC_DIAGNOSTIC_ERROR)) {
-        return;
-    }
-
-    if (lexer->diagnostics.count == lexer->diagnostics.capacity) {
-        cc_grow_diagnostic_buffer(&lexer->diagnostics);
-    }
 
     va_start(args, format);
-    va_copy(copy, args);
-    needed = vsnprintf(small_buffer, sizeof(small_buffer), format, args);
+    cc_diagnostic_buffer_vadd(&lexer->diagnostics, span, lexer->source.length, NULL, format, args);
     va_end(args);
-
-    if (needed < 0) {
-        va_end(copy);
-        message = cc_duplicate_string("diagnostic formatting failure");
-    } else if ((size_t)needed < sizeof(small_buffer)) {
-        va_end(copy);
-        message = cc_duplicate_string(small_buffer);
-    } else {
-        size_t length;
-
-        length = (size_t)needed + 1;
-        message = cc_reallocate_or_die(NULL, length);
-        vsnprintf(message, length, format, copy);
-        va_end(copy);
-    }
-
-    if (span.length == 0 && span.offset < lexer->source.length) {
-        span.length = 1;
-    }
-
-    lexer->diagnostics.items[lexer->diagnostics.count].span = span;
-    lexer->diagnostics.items[lexer->diagnostics.count].path = NULL;
-    lexer->diagnostics.items[lexer->diagnostics.count].message = message;
-    lexer->diagnostics.items[lexer->diagnostics.count].severity = CC_DIAGNOSTIC_ERROR;
-    lexer->diagnostics.count++;
 }
 
 static void cc_report_error(CCLexer *lexer, CCSpan start, const char *message) {
     cc_add_diagnostic(lexer, cc_span_from_start(lexer, start), "%s", message);
 }
 
-static bool cc_is_identifier_start(char ch) {
+bool cc_is_identifier_start(char ch) {
     return isalpha((unsigned char)ch) != 0 || ch == '_';
 }
 
-static bool cc_is_identifier_part(char ch) {
+bool cc_is_identifier_part(char ch) {
     return isalnum((unsigned char)ch) != 0 || ch == '_';
 }
 

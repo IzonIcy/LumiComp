@@ -1,6 +1,6 @@
 func main() -> int
 entry:
-  var x : ourint
+  var x : int
   x = 3
   ret x
 endfunc

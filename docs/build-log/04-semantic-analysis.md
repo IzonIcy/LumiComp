@@ -8,7 +8,6 @@ what that expression means into a local value:
 typedef struct {
     const CCSemaType *type;
     bool is_lvalue;
-    bool is_function_designator;
     bool ok;
 } CCSemaExpr;
 ```
@@ -52,8 +51,8 @@ any record, which is how a diagnostic ends up reading
 
 For the record, the machinery is ordinary: a stack of scopes, each a flat array
 searched linearly by name, with record tags kept in a separate table from
-ordinary identifiers. Diagnostics accumulate into a buffer with a severity field
-rather than aborting at the first error, and each stage caps its buffer at
+ordinary identifiers. Diagnostics accumulate into a buffer rather than aborting
+at the first error, and each stage caps its buffer at
 `CC_MAX_DIAGNOSTICS` (200) so an error cascade cannot eat memory.
 
 ## The bug

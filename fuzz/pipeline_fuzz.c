@@ -59,7 +59,6 @@ static void fuzz_full_pipeline(void) {
     CCLexResult lex_result;
     CCParseResult parse_result;
     CCSemaResult sema_result;
-    CCSemaOptions sema_options;
     CCCodegenResult codegen_result;
 
     memset(&preprocess_result, 0, sizeof(preprocess_result));
@@ -67,7 +66,6 @@ static void fuzz_full_pipeline(void) {
     memset(&parse_result, 0, sizeof(parse_result));
     memset(&sema_result, 0, sizeof(sema_result));
     memset(&codegen_result, 0, sizeof(codegen_result));
-    memset(&sema_options, 0, sizeof(sema_options));
 
     cc_preprocess_file(k_fuzz_input_path, &preprocess_result);
     if (preprocess_result.diagnostics.count > 0) {
@@ -91,7 +89,7 @@ static void fuzz_full_pipeline(void) {
         goto cleanup;
     }
 
-    cc_sema_check_translation_unit(&parse_result, &sema_options, &sema_result);
+    cc_sema_check_translation_unit(&parse_result, &sema_result);
     if (sema_result.diagnostics.count > 0) {
         goto cleanup;
     }

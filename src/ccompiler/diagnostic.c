@@ -1,4 +1,5 @@
-#include "ccompiler/lexer.h"
+#include "ccompiler/diagnostic.h"
+#include "ccompiler/util.h"
 
 #include <stdbool.h>
 #include <stdio.h>
@@ -79,7 +80,7 @@ void cc_print_diagnostics(
             diagnostic_path,
             diagnostic->span.line,
             diagnostic->span.column,
-            diagnostic->severity == CC_DIAGNOSTIC_WARNING ? "warning" : "error",
+            "error",
             diagnostic->message
         );
 
@@ -108,4 +109,50 @@ void cc_print_diagnostics(
         }
         fputc('\n', out);
     }
+}
+
+static void cc_append_diagnostic(CCDiagnosticBuffer *buffer, CCSpan span, const char *path, char *message) {
+    CCDiagnostic *entry;
+
+    CC_GROW(buffer->items, buffer->count, buffer->capacity, 8);
+
+    entry = &buffer->items[buffer->count];
+    entry->span = span;
+    entry->path = path == NULL ? NULL : cc_duplicate_string(path);
+    entry->message = message;
+    buffer->count++;
+}
+
+void cc_diagnostic_buffer_vadd(
+    CCDiagnosticBuffer *buffer,
+    CCSpan span,
+    size_t source_length,
+    const char *path,
+    const char *format,
+    va_list args
+) {
+    if (!cc_diagnostic_buffer_can_add(buffer)) {
+        return;
+    }
+
+    if (span.length == 0 && span.offset < source_length) {
+        span.length = 1;
+    }
+
+    cc_append_diagnostic(buffer, span, path, cc_format_message(format, args));
+}
+
+bool cc_diagnostic_buffer_can_add(CCDiagnosticBuffer *buffer) {
+    if (buffer->count < CC_MAX_DIAGNOSTICS) {
+        return true;
+    }
+
+    if (buffer->count == CC_MAX_DIAGNOSTICS) {
+        buffer->items[buffer->count].span = (CCSpan){0};
+        buffer->items[buffer->count].path = NULL;
+        buffer->items[buffer->count].message = cc_duplicate_string("too many errors; further diagnostics suppressed");
+        buffer->count++;
+    }
+
+    return false;
 }

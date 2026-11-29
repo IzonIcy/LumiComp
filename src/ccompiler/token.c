@@ -8,7 +8,6 @@ static const char *const cc_token_names[CC_TOKEN_KIND_COUNT] = {
     [CC_TOKEN_FLOAT_LITERAL] = "float",
     [CC_TOKEN_STRING_LITERAL] = "string",
     [CC_TOKEN_CHAR_LITERAL] = "char",
-    [CC_TOKEN_KEYWORD_BEGIN] = "<keyword_begin>",
     [CC_TOKEN_KW_AUTO] = "kw_auto",
     [CC_TOKEN_KW_BREAK] = "kw_break",
     [CC_TOKEN_KW_CASE] = "kw_case",
@@ -53,8 +52,6 @@ static const char *const cc_token_names[CC_TOKEN_KIND_COUNT] = {
     [CC_TOKEN_KW_NORETURN] = "kw__Noreturn",
     [CC_TOKEN_KW_STATIC_ASSERT] = "kw__Static_assert",
     [CC_TOKEN_KW_THREAD_LOCAL] = "kw__Thread_local",
-    [CC_TOKEN_KEYWORD_END] = "<keyword_end>",
-    [CC_TOKEN_PUNCTUATOR_BEGIN] = "<punctuator_begin>",
     [CC_TOKEN_LPAREN] = "lparen",
     [CC_TOKEN_RPAREN] = "rparen",
     [CC_TOKEN_LBRACE] = "lbrace",
@@ -103,7 +100,6 @@ static const char *const cc_token_names[CC_TOKEN_KIND_COUNT] = {
     [CC_TOKEN_LESS_EQUAL] = "less_equal",
     [CC_TOKEN_GREATER] = "greater",
     [CC_TOKEN_GREATER_EQUAL] = "greater_equal",
-    [CC_TOKEN_PUNCTUATOR_END] = "<punctuator_end>",
 };
 
 const char *cc_token_kind_name(CCTokenKind kind) {
@@ -112,12 +108,4 @@ const char *cc_token_kind_name(CCTokenKind kind) {
     }
 
     return cc_token_names[kind];
-}
-
-bool cc_token_kind_is_keyword(CCTokenKind kind) {
-    return kind > CC_TOKEN_KEYWORD_BEGIN && kind < CC_TOKEN_KEYWORD_END;
-}
-
-bool cc_token_kind_is_punctuator(CCTokenKind kind) {
-    return kind > CC_TOKEN_PUNCTUATOR_BEGIN && kind < CC_TOKEN_PUNCTUATOR_END;
 }

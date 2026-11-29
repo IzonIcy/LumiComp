@@ -5,6 +5,59 @@
 #include <stdlib.h>
 #include <string.h>
 
+CCFileStatus cc_read_file(const char *path, CCLoadedFile *file) {
+    FILE *stream;
+    long file_length;
+    size_t bytes_read;
+
+    memset(file, 0, sizeof(*file));
+
+    stream = fopen(path, "rb");
+    if (stream == NULL) {
+        return CC_FILE_OPEN_FAILED;
+    }
+
+    if (fseek(stream, 0, SEEK_END) != 0) {
+        fclose(stream);
+        return CC_FILE_SEEK_FAILED;
+    }
+
+    file_length = ftell(stream);
+    if (file_length < 0) {
+        fclose(stream);
+        return CC_FILE_LENGTH_FAILED;
+    }
+
+    if (fseek(stream, 0, SEEK_SET) != 0) {
+        fclose(stream);
+        return CC_FILE_REWIND_FAILED;
+    }
+
+    file->data = cc_reallocate_or_die(NULL, (size_t)file_length + 1);
+    bytes_read = fread(file->data, 1, (size_t)file_length, stream);
+    fclose(stream);
+
+    if (bytes_read != (size_t)file_length) {
+        free(file->data);
+        file->data = NULL;
+        return CC_FILE_SHORT_READ;
+    }
+
+    file->data[file_length] = '\0';
+    file->length = (size_t)file_length;
+    return CC_FILE_OK;
+}
+
+void cc_free_loaded_file(CCLoadedFile *file) {
+    free(file->data);
+    file->data = NULL;
+    file->length = 0;
+}
+
+size_t cc_next_capacity(size_t capacity, size_t initial) {
+    return capacity == 0 ? initial : capacity * 2;
+}
+
 void *cc_reallocate_or_die(void *memory, size_t size) {
     void *result;
 
@@ -19,6 +72,52 @@ void *cc_reallocate_or_die(void *memory, size_t size) {
     }
 
     return result;
+}
+
+void cc_builder_append_range(CCStringBuilder *builder, const char *text, size_t length) {
+    size_t required;
+
+    required = builder->length + length + 1;
+    if (required > builder->capacity) {
+        size_t new_capacity;
+
+        new_capacity = builder->capacity == 0 ? 128 : builder->capacity;
+        while (new_capacity < required) {
+            new_capacity *= 2;
+        }
+
+        builder->data = cc_reallocate_or_die(builder->data, new_capacity);
+        builder->capacity = new_capacity;
+    }
+
+    if (length > 0) {
+        memcpy(builder->data + builder->length, text, length);
+    }
+    builder->length += length;
+    builder->data[builder->length] = '\0';
+}
+
+void cc_builder_append_cstring(CCStringBuilder *builder, const char *text) {
+    cc_builder_append_range(builder, text, strlen(text));
+}
+
+void cc_builder_append_char(CCStringBuilder *builder, char ch) {
+    cc_builder_append_range(builder, &ch, 1);
+}
+
+char *cc_builder_take_string(CCStringBuilder *builder) {
+    char *data;
+
+    if (builder->data == NULL) {
+        data = cc_duplicate_string("");
+    } else {
+        data = builder->data;
+    }
+
+    builder->data = NULL;
+    builder->length = 0;
+    builder->capacity = 0;
+    return data;
 }
 
 char *cc_duplicate_string(const char *text) {
@@ -40,17 +139,14 @@ char *cc_duplicate_range(const char *text, size_t length) {
     return copy;
 }
 
-char *cc_format_string(const char *format, ...) {
+char *cc_format_message(const char *format, va_list args) {
     char stack_buffer[256];
     char *heap_buffer;
     int needed;
-    va_list args;
     va_list copy;
 
-    va_start(args, format);
     va_copy(copy, args);
     needed = vsnprintf(stack_buffer, sizeof(stack_buffer), format, args);
-    va_end(args);
 
     if (needed < 0) {
         va_end(copy);
@@ -68,18 +164,12 @@ char *cc_format_string(const char *format, ...) {
     return heap_buffer;
 }
 
-bool cc_diagnostic_buffer_can_add(CCDiagnosticBuffer *buffer, CCDiagnosticSeverity severity) {
-    if (buffer->count < CC_MAX_DIAGNOSTICS) {
-        return true;
-    }
+char *cc_format_string(const char *format, ...) {
+    char *message;
+    va_list args;
 
-    if (buffer->count == CC_MAX_DIAGNOSTICS) {
-        buffer->items[buffer->count].span = (CCSpan){0};
-        buffer->items[buffer->count].path = NULL;
-        buffer->items[buffer->count].message = cc_duplicate_string("too many errors; further diagnostics suppressed");
-        buffer->items[buffer->count].severity = severity;
-        buffer->count++;
-    }
-
-    return false;
+    va_start(args, format);
+    message = cc_format_message(format, args);
+    va_end(args);
+    return message;
 }
