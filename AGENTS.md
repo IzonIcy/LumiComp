@@ -6,7 +6,7 @@ A C compiler written in C. Pipeline: lex, preprocess, parse, semantic analysis, 
 
 ```sh
 make          # build -> build/bin/C-Compiler
-make test     # smoke suites, golden IR, array differential check
+make test     # smoke suites, golden IR, array and float differential checks
 make analyze  # clang static analyzer
 make verify   # both
 make fuzz     # ASan/UBSan harness, then: ./build/bin/fuzz-standalone examples/*.c
@@ -25,7 +25,7 @@ UPDATE_GOLDEN=1 sh tests/golden_smoke.sh
 src/ccompiler/   compiler sources, one concern per file
 include/         shared headers
 tests/           shell-driven smoke suites, golden files, data-driven cases,
-                 tests/arrays/ runs the same programs through clang
+                 tests/arrays/ and tests/floats/ run the same programs through clang
 fuzz/            libFuzzer and standalone harnesses
 examples/        sample C programs used by tests and demos
 ```

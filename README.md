@@ -75,7 +75,7 @@ The backend lowers the checked program to readable textual IR, covering loops, c
 
 Array declarations keep their dimensions in the IR (`int[4][5]`), so the backend computes element strides from the type instead of guessing, and an array used as a value decays to its address the way C says it should. Arrays of any compile-time dimension work as objects, at file scope or in a function body.
 
-`src/ccompiler/x86.c` then walks that IR and writes x86-64 assembly, one value per stack slot, no register allocation. `C-Compiler build` assembles and links the result with the system `cc`. Assembly syntax follows the host object format, Mach-O on Darwin and ELF elsewhere.
+`src/ccompiler/x86.c` then walks that IR and writes x86-64 assembly, one value per stack slot, no register allocation. Integers and doubles convert at every boundary the source crosses: assignment, return, arithmetic operand, comparison, call argument and cast. `C-Compiler build` assembles and links the result with the system `cc`. Assembly syntax follows the host object format, Mach-O on Darwin and ELF elsewhere.
 
 ## Build and run
 
@@ -138,7 +138,7 @@ endfunc
 ## Verification
 
 ```sh
-make test       # smoke suites, golden IR, and the array differential check
+make test       # smoke suites, golden IR, and the array and float differential checks
 make analyze    # clang static analyzer
 make verify     # both
 ```
