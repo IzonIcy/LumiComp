@@ -302,6 +302,9 @@ static bool cc_load_source_file(const char *path, CCLoadedFile *file) {
         case CC_FILE_OPEN_FAILED:
             fprintf(stderr, "error: unable to open '%s': %s\n", path, strerror(errno));
             return false;
+        case CC_FILE_NOT_REGULAR:
+            fprintf(stderr, "error: '%s' is not a regular file\n", path);
+            return false;
         case CC_FILE_SEEK_FAILED:
             fprintf(stderr, "error: unable to seek '%s'\n", path);
             return false;

@@ -26,14 +26,17 @@ typedef struct {
 typedef enum {
     CC_FILE_OK = 0,
     CC_FILE_OPEN_FAILED,
+    CC_FILE_NOT_REGULAR,
     CC_FILE_SEEK_FAILED,
     CC_FILE_LENGTH_FAILED,
     CC_FILE_REWIND_FAILED,
     CC_FILE_SHORT_READ
 } CCFileStatus;
 
-/* Reads the whole file at path into memory. */
+/* Reads the whole file at path into memory. Only regular files are readable:
+ * the length of anything else comes from the filesystem and cannot be trusted. */
 CCFileStatus cc_read_file(const char *path, CCLoadedFile *file);
+bool cc_is_regular_file(const char *path);
 void cc_free_loaded_file(CCLoadedFile *file);
 
 /* Next capacity for a doubling array: initial when empty, else twice the
