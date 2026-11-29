@@ -1,6 +1,7 @@
 #include "ccompiler/sema.h"
 #include "ccompiler/util.h"
 
+#include <errno.h>
 #include <limits.h>
 #include <stdbool.h>
 #include <stdlib.h>
@@ -51,12 +52,22 @@ static bool cc_parse_integer_literal(const char *text, long long *value, bool *i
                 return false;
             }
             /* Accumulate unsigned: shifting a signed value up into the sign bit
-             * is undefined, and a 64-bit literal does exactly that. */
+             * is undefined, and a 64-bit literal does exactly that. A bit past
+             * the 64th would be dropped, so a literal no integer type can hold
+             * is refused instead of wrapping. */
+            if (parsed > (ULLONG_MAX >> 1)) {
+                free(copy);
+                return false;
+            }
             parsed = (parsed << 1) | (unsigned long long)(copy[index] - '0');
         }
     } else {
+        /* strtoull reports a value wider than 64 bits as ERANGE and returns
+         * ULLONG_MAX, so the range error is what has to be refused. Accepting
+         * it folds one past ULLONG_MAX onto ULLONG_MAX itself. */
+        errno = 0;
         parsed = strtoull(copy, &end, 0);
-        if (end == NULL || *end != '\0') {
+        if (errno == ERANGE || end == NULL || *end != '\0') {
             free(copy);
             return false;
         }

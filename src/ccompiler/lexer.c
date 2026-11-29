@@ -3,6 +3,7 @@
 
 #include <ctype.h>
 #include <stdarg.h>
+#include <limits.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -402,6 +403,68 @@ static void cc_consume_invalid_number_tail(CCLexer *lexer, CCSpan start, const c
     cc_report_error(lexer, start, message);
 }
 
+/* A literal wider than 64 bits has no representation here. strtoull saturates
+ * and every consumer downstream would compile the clamped value, so the range
+ * is checked once, where the source location still exists. */
+static int cc_digit_value(char ch) {
+    if (ch >= '0' && ch <= '9') {
+        return ch - '0';
+    }
+    if (ch >= 'a' && ch <= 'f') {
+        return ch - 'a' + 10;
+    }
+    if (ch >= 'A' && ch <= 'F') {
+        return ch - 'A' + 10;
+    }
+    return -1;
+}
+
+static void cc_check_integer_literal_range(CCLexer *lexer, CCSpan start) {
+    unsigned long long value;
+    unsigned int base;
+    size_t index;
+    bool overflowed;
+
+    index = start.offset;
+    if (index + 1 < lexer->offset && lexer->source.text[index] == '0') {
+        char prefix;
+
+        prefix = lexer->source.text[index + 1];
+        if (prefix == 'x' || prefix == 'X') {
+            base = 16;
+            index += 2;
+        } else if (prefix == 'b' || prefix == 'B') {
+            base = 2;
+            index += 2;
+        } else {
+            base = 8;
+            index += 1;
+        }
+    } else {
+        base = 10;
+    }
+
+    value = 0;
+    overflowed = false;
+    for (; index < lexer->offset; index++) {
+        int digit;
+
+        digit = cc_digit_value(lexer->source.text[index]);
+        if (digit < 0 || (unsigned int)digit >= base) {
+            break;
+        }
+        if (value > (ULLONG_MAX - (unsigned long long)digit) / base) {
+            overflowed = true;
+        } else if (!overflowed) {
+            value = value * base + (unsigned long long)digit;
+        }
+    }
+
+    if (overflowed) {
+        cc_report_error(lexer, start, "integer literal is too large for a 64-bit value");
+    }
+}
+
 static void cc_finish_number(CCLexer *lexer, CCSpan start, bool is_float, bool invalid_octal) {
     if (is_float) {
         cc_consume_float_suffix(lexer);
@@ -410,6 +473,7 @@ static void cc_finish_number(CCLexer *lexer, CCSpan start, bool is_float, bool i
             cc_report_error(lexer, start, "octal literal contains digits outside the range 0-7");
         }
         cc_consume_integer_suffix(lexer);
+        cc_check_integer_literal_range(lexer, start);
     }
 
     if (isdigit((unsigned char)cc_peek(lexer, 0)) != 0 || cc_is_identifier_start(cc_peek(lexer, 0))) {
