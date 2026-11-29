@@ -406,6 +406,7 @@ typedef struct {
     size_t dims[CC_CODEGEN_MAX_ARRAY_DIMS];
     size_t dim_count;
     bool sizes_known;
+    bool too_many_dims;
 } CCDeclaratorShape;
 
 static void cc_collect_declarator_shape(const CCAstNode *declarator, CCDeclaratorShape *shape) {
@@ -443,7 +444,7 @@ static void cc_collect_declarator_shape(const CCAstNode *declarator, CCDeclarato
                 continue;
             }
             if (shape->dim_count >= CC_CODEGEN_MAX_ARRAY_DIMS) {
-                shape->sizes_known = false;
+                shape->too_many_dims = true;
                 continue;
             }
 
@@ -521,7 +522,9 @@ static char *cc_render_declarator_type(
     memset(&builder, 0, sizeof(builder));
     cc_builder_append_cstring(&builder, base_type);
 
-    if (declarator != NULL && shape.dim_count > 0 && shape.pointer_count > 0) {
+    if (declarator != NULL && shape.too_many_dims) {
+        cc_add_diagnostic(context, declarator->span, "arrays with more than 4 dimensions are not supported yet");
+    } else if (declarator != NULL && shape.dim_count > 0 && shape.pointer_count > 0) {
         cc_add_diagnostic(context, declarator->span, "declarators that mix pointers and arrays are not supported yet");
     } else if (declarator != NULL && shape.dim_count > 0 && !shape.sizes_known) {
         cc_add_diagnostic(context, declarator->span, "arrays without a constant size are not supported yet");

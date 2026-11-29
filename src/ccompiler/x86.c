@@ -50,6 +50,7 @@ typedef enum {
 } CCAsmScalar;
 
 #define CC_ASM_MAX_ARRAY_DIMS 4
+#define CC_ASM_FRAME_LIMIT 2048
 
 /* An object type. pointer_depth levels of pointer wrap the object; array_dims
  * describe the object itself, outermost dimension first. `int a[3][4]` is
@@ -75,6 +76,7 @@ typedef struct {
     char *name;
     char *spelled;
     size_t pointer_depth;
+    bool is_array;
 } CCAsmTypedef;
 
 typedef struct {
@@ -841,7 +843,12 @@ static CCAsmSymbol *cc_asm_add_local(CCAsmContext *context, const char *name, CC
     int slots;
 
     size = cc_asm_type_size(type);
-    slots = size > 8 ? (int)((size + 7) / 8) : 1;
+    if (size > CC_ASM_FRAME_LIMIT) {
+        cc_asm_error(context, "local object is %zu bytes, over the %d byte frame limit", size, CC_ASM_FRAME_LIMIT);
+        slots = 1;
+    } else {
+        slots = size > 8 ? (int)((size + 7) / 8) : 1;
+    }
 
     symbol = cc_asm_add_symbol(&context->locals, &context->local_count, &context->local_capacity, name);
     context->slot_count += slots;
@@ -909,7 +916,27 @@ static const CCAsmTypedef *cc_asm_lookup_typedef(const CCAsmContext *context, co
     return NULL;
 }
 
-static void cc_asm_add_typedef(CCAsmContext *context, const char *name, const char *type_text, size_t pointer_depth) {
+static bool cc_asm_declarator_has_array(const CCAstNode *declarator) {
+    size_t index;
+
+    if (declarator == NULL) {
+        return false;
+    }
+
+    for (index = 0; index < declarator->child_count; index++) {
+        if (declarator->children[index]->kind == CC_AST_ARRAY_DECLARATOR) {
+            return true;
+        }
+        if (declarator->children[index]->kind == CC_AST_DECLARATOR
+            && cc_asm_declarator_has_array(declarator->children[index])) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+static void cc_asm_add_typedef(CCAsmContext *context, const char *name, const char *type_text, size_t pointer_depth, bool is_array) {
     CCAsmTypedef *entry;
 
     if (context->typedef_count == context->typedef_capacity) {
@@ -924,6 +951,7 @@ static void cc_asm_add_typedef(CCAsmContext *context, const char *name, const ch
     entry->name = cc_duplicate_string(name);
     entry->spelled = cc_duplicate_string(type_text);
     entry->pointer_depth = pointer_depth;
+    entry->is_array = is_array;
     context->typedef_count++;
 }
 
@@ -1047,7 +1075,13 @@ static void cc_asm_collect_typedefs(CCAsmContext *context) {
             }
 
             type_text = cc_asm_join_specifiers(specifiers);
-            cc_asm_add_typedef(context, declarator->text, type_text, cc_asm_declarator_pointer_depth(declarator));
+            cc_asm_add_typedef(
+                context,
+                declarator->text,
+                type_text,
+                cc_asm_declarator_pointer_depth(declarator),
+                cc_asm_declarator_has_array(declarator)
+            );
             free(type_text);
         }
     }
@@ -1061,6 +1095,10 @@ static CCAsmType cc_asm_type_from_identifier(CCAsmContext *context, const char *
 
     entry = cc_asm_lookup_typedef(context, name);
     if (entry != NULL) {
+        if (entry->is_array) {
+            cc_asm_error(context, "typedefs of array types are not supported yet ('%s')", name);
+            return cc_asm_type_make(CC_ASM_SCALAR_I32, 0);
+        }
         type = cc_asm_type_from_text(context, entry->spelled);
         type.pointer_depth += entry->pointer_depth + pointer_depth;
         return type;
@@ -1144,7 +1182,13 @@ static CCAsmType cc_asm_type_from_text(CCAsmContext *context, const char *text) 
 
             token_length = 0;
             while (*cursor != '\0' && *cursor != ' ' && *cursor != '\t' && *cursor != '*'
-                && *cursor != '[' && *cursor != ']' && token_length + 1 < sizeof(token_buffer)) {
+                && *cursor != '[' && *cursor != ']') {
+                if (token_length + 1 >= sizeof(token_buffer)) {
+                    cc_asm_error(context, "type name in generated IR is too long ('%s')", text);
+                    free(copy);
+                    free(identifier);
+                    return cc_asm_type_make(CC_ASM_SCALAR_I32, 0);
+                }
                 token_buffer[token_length] = *cursor;
                 token_length++;
                 cursor++;
@@ -2952,8 +2996,8 @@ static void cc_asm_emit_function(CCAsmContext *context, CCAsmSlice signature, ch
     if (frame_size % 16 != 0) {
         frame_size = (frame_size + 15) / 16 * 16;
     }
-    if (frame_size > 2048) {
-        cc_asm_error(context, "x86-64 backend frame for '%s' exceeds the %d byte slot limit", name, 2048);
+    if (frame_size > CC_ASM_FRAME_LIMIT) {
+        cc_asm_error(context, "x86-64 backend frame for '%s' exceeds the %d byte slot limit", name, CC_ASM_FRAME_LIMIT);
         free(name);
         return;
     }

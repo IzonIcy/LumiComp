@@ -126,6 +126,11 @@ run_assembly_case arrays_3d tests/arrays/global_3d.c 0
 # An array of pointers would need a type the backend cannot express yet, so it
 # fails loudly instead of reserving one pointer's worth of storage.
 run_diagnostic_case mixed_declarator tests/array_mixed_declarator.c "mix pointers and arrays"
+# A local array larger than the frame is a diagnostic, not an overflowing
+# frame size.
+run_diagnostic_case array_too_large tests/array_too_large.c "over the 2048 byte frame limit"
+run_diagnostic_case array_too_many_dims tests/array_too_many_dims.c "more than 4 dimensions"
+run_diagnostic_case array_typedef tests/array_typedef.c "typedefs of array types"
 
 # A bare path only lexes, so a target there would otherwise be accepted and ignored.
 if "$BINARY" --target=x86_64 examples/asm_hello.c >"$TMP_DIR/bare-target.txt" 2>&1; then

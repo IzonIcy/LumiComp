@@ -171,7 +171,7 @@ cp examples/*.c tests/*.c build/fuzz-corpus/
 
 ## What it does not do yet
 
-- The assembly target covers integers, doubles, pointers, arrays, control flow and calls, not the whole language. Structs, single-precision floats, `sizeof`, declarators that mix pointers and arrays, and more than six integer call arguments are rejected with a located diagnostic.
+- The assembly target covers integers, doubles, pointers, arrays, control flow and calls, not the whole language. Structs, single-precision floats, `sizeof`, declarators that mix pointers and arrays, typedefs of array types, arrays over four dimensions, local objects over the 2 KB frame limit, and more than six integer call arguments are rejected with a located diagnostic.
 - No include search path. `#include` resolves next to the including file or from an absolute path, so `#include <stdio.h>` fails to open.
 - Preprocessor coverage stays on local includes and common macro flows.
 - Bit-fields, flexible array members, and full function-pointer coverage are incomplete.
