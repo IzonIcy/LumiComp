@@ -73,6 +73,8 @@ A recursive-descent parser over a working C subset:
 
 The backend lowers the checked program to readable textual IR, covering loops, conditionals, switch statements, labels and goto, and folding constant integer expressions during lowering.
 
+Array declarations keep their dimensions in the IR (`int[4][5]`), so the backend computes element strides from the type instead of guessing, and an array used as a value decays to its address the way C says it should. Arrays of any compile-time dimension work as objects, at file scope or in a function body.
+
 `src/ccompiler/x86.c` then walks that IR and writes x86-64 assembly, one value per stack slot, no register allocation. `C-Compiler build` assembles and links the result with the system `cc`. Assembly syntax follows the host object format, Mach-O on Darwin and ELF elsewhere.
 
 ## Build and run
@@ -136,12 +138,12 @@ endfunc
 ## Verification
 
 ```sh
-make test       # smoke suites plus golden IR regression
+make test       # smoke suites, golden IR, and the array differential check
 make analyze    # clang static analyzer
 make verify     # both
 ```
 
-The golden suite diffs the IR emitted for each case against the committed files in `tests/golden/`. A differential check also confirms that LumiComp and `clang -fsyntax-only` accept and reject the same test programs. Regenerate the goldens only after an intentional codegen change:
+The golden suite diffs the IR emitted for each case against the committed files in `tests/golden/`. A differential check also confirms that LumiComp and `clang -fsyntax-only` accept and reject the same test programs. The array suite goes further and runs both compilers: every program in `tests/arrays/` has to match `clang` on stdout and exit status. Regenerate the goldens only after an intentional codegen change:
 
 ```sh
 UPDATE_GOLDEN=1 sh tests/golden_smoke.sh
@@ -169,7 +171,7 @@ cp examples/*.c tests/*.c build/fuzz-corpus/
 
 ## What it does not do yet
 
-- The assembly target covers integers, doubles, pointers, control flow and calls, not the whole language. Structs, local arrays, single-precision floats, `sizeof`, and more than six integer call arguments are rejected with a located diagnostic.
+- The assembly target covers integers, doubles, pointers, arrays, control flow and calls, not the whole language. Structs, single-precision floats, `sizeof`, declarators that mix pointers and arrays, and more than six integer call arguments are rejected with a located diagnostic.
 - No include search path. `#include` resolves next to the including file or from an absolute path, so `#include <stdio.h>` fails to open.
 - Preprocessor coverage stays on local includes and common macro flows.
 - Bit-fields, flexible array members, and full function-pointer coverage are incomplete.

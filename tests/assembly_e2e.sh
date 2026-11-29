@@ -120,7 +120,12 @@ run_assembly_case feature_showcase examples/feature_showcase.c 118
 run_ir_unchanged_case examples/asm_hello.c
 run_ir_unchanged_case examples/feature_showcase.c
 
-run_diagnostic_case local_array tests/asm_local_array.c "does not support local arrays"
+run_assembly_case local_array tests/asm_local_array.c 7
+run_assembly_case arrays_3d tests/arrays/global_3d.c 0
+
+# An array of pointers would need a type the backend cannot express yet, so it
+# fails loudly instead of reserving one pointer's worth of storage.
+run_diagnostic_case mixed_declarator tests/array_mixed_declarator.c "mix pointers and arrays"
 
 # A bare path only lexes, so a target there would otherwise be accepted and ignored.
 if "$BINARY" --target=x86_64 examples/asm_hello.c >"$TMP_DIR/bare-target.txt" 2>&1; then

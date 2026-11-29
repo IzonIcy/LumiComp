@@ -74,12 +74,16 @@ functions, and three of them got it wrong.
 
 ## What is still missing
 
-Structs by value, local arrays, single-precision floats, `sizeof`, and more than
-six integer call arguments are all rejected with a located diagnostic rather
-than silently miscompiled. A local array gives
-`x86-64 backend does not support local arrays yet ('a')`, and `sizeof(int)`
-stops in codegen with `unsupported expression in code generation` before the
-backend ever sees it. There is no include search path, so `#include <stdio.h>`
+Structs by value, single-precision floats, `sizeof`, and more than six integer
+call arguments are all rejected with a located diagnostic rather than silently
+miscompiled. `sizeof(int)` stops in codegen with
+`unsupported expression in code generation` before the backend ever sees it.
+Arrays used to sit in that list. They were worse than rejected: the IR rendered
+every array declarator as a pointer, so `int g[5]` reached the backend as
+`int *`, the backend loaded `_g` instead of taking its address, and any program
+that touched a global array died at address zero. The fix was to carry the
+dimensions through the IR as part of the type and let the backend compute
+strides from them, which also brought local arrays along. There is no include search path, so `#include <stdio.h>`
 fails to open. Bit-fields, flexible array members and function pointers are
 incomplete. There are no optimization passes: folding constant integer
 expressions during lowering is the only work above the baseline. Every value

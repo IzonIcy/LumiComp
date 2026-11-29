@@ -399,27 +399,60 @@ static const CCAstNode *cc_find_parameter_list(const CCAstNode *declarator) {
     return NULL;
 }
 
-static size_t cc_pointer_depth(const CCAstNode *declarator) {
+#define CC_CODEGEN_MAX_ARRAY_DIMS 4
+
+typedef struct {
+    size_t pointer_count;
+    size_t dims[CC_CODEGEN_MAX_ARRAY_DIMS];
+    size_t dim_count;
+    bool sizes_known;
+} CCDeclaratorShape;
+
+static void cc_collect_declarator_shape(const CCAstNode *declarator, CCDeclaratorShape *shape) {
     size_t index;
-    size_t depth;
 
     if (declarator == NULL) {
-        return 0;
+        return;
     }
 
-    depth = 0;
     for (index = 0; index < declarator->child_count; index++) {
         const CCAstNode *child;
 
         child = declarator->children[index];
-        if (child->kind == CC_AST_POINTER || child->kind == CC_AST_ARRAY_DECLARATOR) {
-            depth++;
+        if (child->kind == CC_AST_POINTER) {
+            shape->pointer_count++;
+        } else if (child->kind == CC_AST_ARRAY_DECLARATOR) {
+            const CCAstNode *size;
+            const char *cursor;
+            size_t value;
+            bool digits;
+
+            size = child->child_count > 0 ? child->children[0] : NULL;
+            value = 0;
+            digits = size != NULL && size->text != NULL && size->text[0] != '\0';
+            for (cursor = digits ? size->text : ""; *cursor != '\0'; cursor++) {
+                if (*cursor < '0' || *cursor > '9') {
+                    digits = false;
+                    break;
+                }
+                value = value * 10 + (size_t)(*cursor - '0');
+            }
+
+            if (!digits || value == 0) {
+                shape->sizes_known = false;
+                continue;
+            }
+            if (shape->dim_count >= CC_CODEGEN_MAX_ARRAY_DIMS) {
+                shape->sizes_known = false;
+                continue;
+            }
+
+            shape->dims[shape->dim_count] = value;
+            shape->dim_count++;
         } else if (child->kind == CC_AST_DECLARATOR) {
-            depth += cc_pointer_depth(child);
+            cc_collect_declarator_shape(child, shape);
         }
     }
-
-    return depth;
 }
 
 static char *cc_join_specifiers(const CCAstNode *specifiers, bool drop_storage) {
@@ -466,26 +499,56 @@ static char *cc_join_specifiers(const CCAstNode *specifiers, bool drop_storage) 
     return cc_builder_take_string(&builder);
 }
 
-static char *cc_render_declarator_type(const CCAstNode *specifiers, const CCAstNode *declarator) {
+/* An array keeps its dimensions in the IR so the backend can compute strides.
+ * A parameter or a return type decays to a pointer, the way C does. */
+static char *cc_render_declarator_type(
+    CCCodegenContext *context,
+    const CCAstNode *specifiers,
+    const CCAstNode *declarator,
+    bool decay_arrays
+) {
     char *base_type;
-    size_t depth;
-    size_t index;
+    CCDeclaratorShape shape;
     CCStringBuilder builder;
+    size_t index;
+    size_t star_count;
 
     base_type = cc_join_specifiers(specifiers, true);
-    depth = cc_pointer_depth(declarator);
+    memset(&shape, 0, sizeof(shape));
+    shape.sizes_known = true;
+    cc_collect_declarator_shape(declarator, &shape);
+
     memset(&builder, 0, sizeof(builder));
     cc_builder_append_cstring(&builder, base_type);
 
-    for (index = 0; index < depth; index++) {
-        cc_builder_append_cstring(&builder, " *");
+    if (declarator != NULL && shape.dim_count > 0 && shape.pointer_count > 0) {
+        cc_add_diagnostic(context, declarator->span, "declarators that mix pointers and arrays are not supported yet");
+    } else if (declarator != NULL && shape.dim_count > 0 && !shape.sizes_known) {
+        cc_add_diagnostic(context, declarator->span, "arrays without a constant size are not supported yet");
+    } else if (declarator != NULL && decay_arrays && shape.dim_count > 1) {
+        cc_add_diagnostic(context, declarator->span, "multi-dimensional array parameters are not supported yet");
+    }
+
+    if (shape.dim_count > 0 && shape.pointer_count == 0 && shape.sizes_known && !decay_arrays) {
+        for (index = 0; index < shape.dim_count; index++) {
+            char size_text[32];
+
+            snprintf(size_text, sizeof(size_text), "[%zu]", shape.dims[index]);
+            cc_builder_append_cstring(&builder, size_text);
+        }
+    } else {
+        star_count = shape.pointer_count + shape.dim_count;
+
+        for (index = 0; index < star_count; index++) {
+            cc_builder_append_cstring(&builder, " *");
+        }
     }
 
     free(base_type);
     return cc_builder_take_string(&builder);
 }
 
-static char *cc_render_type_name_node(const CCAstNode *type_name) {
+static char *cc_render_type_name_node(CCCodegenContext *context, const CCAstNode *type_name) {
     const CCAstNode *specifiers;
     const CCAstNode *declarator;
     size_t index;
@@ -505,7 +568,7 @@ static char *cc_render_type_name_node(const CCAstNode *type_name) {
         }
     }
 
-    return cc_render_declarator_type(specifiers, declarator);
+    return cc_render_declarator_type(context, specifiers, declarator, true);
 }
 
 static const char *cc_binary_opcode(const char *text) {
@@ -644,7 +707,12 @@ static char *cc_codegen_place_expression(CCCodegenContext *context, const CCAstN
                 return cc_duplicate_string("<invalid_subscript>");
             }
 
-            base = cc_codegen_expression(context, expression->children[0]);
+            if (expression->children[0]->kind == CC_AST_IDENTIFIER
+                || expression->children[0]->kind == CC_AST_SUBSCRIPT_EXPRESSION) {
+                base = cc_codegen_place_expression(context, expression->children[0]);
+            } else {
+                base = cc_codegen_expression(context, expression->children[0]);
+            }
             index = cc_codegen_expression(context, expression->children[1]);
             place = cc_format_string("%s[%s]", base, index);
             free(base);
@@ -933,7 +1001,7 @@ static char *cc_codegen_expression(CCCodegenContext *context, const CCAstNode *e
                 return cc_duplicate_string("<invalid_cast>");
             }
 
-            type_name = cc_render_type_name_node(expression->children[0]);
+            type_name = cc_render_type_name_node(context, expression->children[0]);
             operand = cc_codegen_expression(context, expression->children[1]);
             result = cc_new_temp(context);
             cc_emit_line(context, "  %s = cast %s, %s", result, type_name, operand);
@@ -973,7 +1041,7 @@ static void cc_codegen_declaration(CCCodegenContext *context, const CCAstNode *d
 
         declarator = init_declarator->children[0];
         initializer = init_declarator->child_count > 1 ? init_declarator->children[1] : NULL;
-        type_name = cc_render_declarator_type(specifiers, declarator);
+        type_name = cc_render_declarator_type(context, specifiers, declarator, false);
 
         if (declarator->text == NULL) {
             free(type_name);
@@ -1017,7 +1085,7 @@ static void cc_codegen_declaration(CCCodegenContext *context, const CCAstNode *d
                         }
                     }
 
-                    parameter_type = cc_render_declarator_type(parameter_specifiers, parameter_declarator);
+                    parameter_type = cc_render_declarator_type(context, parameter_specifiers, parameter_declarator, true);
                     if (parameter_declarator != NULL && parameter_declarator->text != NULL) {
                         cc_builder_append_cstring(&signature, parameter_declarator->text);
                         cc_builder_append_cstring(&signature, ": ");
@@ -1451,7 +1519,7 @@ static void cc_codegen_function(CCCodegenContext *context, const CCAstNode *func
     declarator = function->children[1];
     body = function->children[2];
     parameter_list = cc_find_parameter_list(declarator);
-    return_type = cc_render_declarator_type(specifiers, declarator);
+    return_type = cc_render_declarator_type(context, specifiers, declarator, true);
     memset(&signature, 0, sizeof(signature));
     saved_function_name = context->current_function_name;
     context->current_function_name = function->text;
@@ -1486,7 +1554,7 @@ static void cc_codegen_function(CCCodegenContext *context, const CCAstNode *func
                 }
             }
 
-            parameter_type = cc_render_declarator_type(parameter_specifiers, parameter_declarator);
+            parameter_type = cc_render_declarator_type(context, parameter_specifiers, parameter_declarator, true);
             if (parameter_declarator != NULL && parameter_declarator->text != NULL) {
                 cc_builder_append_cstring(&signature, parameter_declarator->text);
                 cc_builder_append_cstring(&signature, ": ");
