@@ -19,12 +19,6 @@
 #define CC_PATH_BUFFER_SIZE 4096
 
 typedef struct {
-    char *data;
-    size_t length;
-    size_t capacity;
-} CCStringBuilder;
-
-typedef struct {
     char *name;
     bool is_function_like;
     char **parameters;
@@ -58,64 +52,7 @@ typedef struct {
     bool in_block_comment;
 } CCPreprocessor;
 
-typedef struct {
-    char *data;
-    size_t length;
-} CCLoadedFile;
 
-
-
-static void cc_builder_append_range(CCStringBuilder *builder, const char *text, size_t length) {
-    size_t required;
-
-    required = builder->length + length + 1;
-    if (required > builder->capacity) {
-        size_t new_capacity;
-
-        new_capacity = builder->capacity == 0 ? 64 : builder->capacity;
-        while (new_capacity < required) {
-            new_capacity *= 2;
-        }
-
-        builder->data = cc_reallocate_or_die(builder->data, new_capacity);
-        builder->capacity = new_capacity;
-    }
-
-    memcpy(builder->data + builder->length, text, length);
-    builder->length += length;
-    builder->data[builder->length] = '\0';
-}
-
-static void cc_builder_append_cstring(CCStringBuilder *builder, const char *text) {
-    cc_builder_append_range(builder, text, strlen(text));
-}
-
-static void cc_builder_append_char(CCStringBuilder *builder, char ch) {
-    cc_builder_append_range(builder, &ch, 1);
-}
-
-static char *cc_builder_take_string(CCStringBuilder *builder) {
-    char *data;
-
-    if (builder->data == NULL) {
-        data = cc_duplicate_string("");
-    } else {
-        data = builder->data;
-    }
-
-    builder->data = NULL;
-    builder->length = 0;
-    builder->capacity = 0;
-    return data;
-}
-
-static void cc_grow_diagnostic_buffer(CCDiagnosticBuffer *buffer) {
-    size_t new_capacity;
-
-    new_capacity = buffer->capacity == 0 ? 8 : buffer->capacity * 2;
-    buffer->items = cc_reallocate_or_die(buffer->items, new_capacity * sizeof(*buffer->items));
-    buffer->capacity = new_capacity;
-}
 
 static void cc_add_diagnostic(
     CCPreprocessor *preprocessor,
@@ -127,48 +64,17 @@ static void cc_add_diagnostic(
     const char *format,
     ...
 ) {
-    char small_buffer[256];
-    char *message;
-    int needed;
+    CCSpan span;
     va_list args;
-    va_list copy;
 
-    if (!cc_diagnostic_buffer_can_add(&preprocessor->diagnostics, CC_DIAGNOSTIC_ERROR)) {
-        return;
-    }
-
-    if (preprocessor->diagnostics.count == preprocessor->diagnostics.capacity) {
-        cc_grow_diagnostic_buffer(&preprocessor->diagnostics);
-    }
+    span.offset = offset;
+    span.line = line;
+    span.column = column;
+    span.length = length == 0 ? 1 : length;
 
     va_start(args, format);
-    va_copy(copy, args);
-    needed = vsnprintf(small_buffer, sizeof(small_buffer), format, args);
+    cc_diagnostic_buffer_vadd(&preprocessor->diagnostics, span, length, path, format, args);
     va_end(args);
-
-    if (needed < 0) {
-        va_end(copy);
-        message = cc_duplicate_string("diagnostic formatting failure");
-    } else if ((size_t)needed < sizeof(small_buffer)) {
-        va_end(copy);
-        message = cc_duplicate_string(small_buffer);
-    } else {
-        size_t text_length;
-
-        text_length = (size_t)needed + 1;
-        message = cc_reallocate_or_die(NULL, text_length);
-        vsnprintf(message, text_length, format, copy);
-        va_end(copy);
-    }
-
-    preprocessor->diagnostics.items[preprocessor->diagnostics.count].span.offset = offset;
-    preprocessor->diagnostics.items[preprocessor->diagnostics.count].span.line = line;
-    preprocessor->diagnostics.items[preprocessor->diagnostics.count].span.column = column;
-    preprocessor->diagnostics.items[preprocessor->diagnostics.count].span.length = length == 0 ? 1 : length;
-    preprocessor->diagnostics.items[preprocessor->diagnostics.count].path = path == NULL ? NULL : cc_duplicate_string(path);
-    preprocessor->diagnostics.items[preprocessor->diagnostics.count].message = message;
-    preprocessor->diagnostics.items[preprocessor->diagnostics.count].severity = CC_DIAGNOSTIC_ERROR;
-    preprocessor->diagnostics.count++;
 }
 
 static bool cc_pragma_once_contains(const CCPragmaOnceSet *set, const char *path) {
@@ -188,11 +94,7 @@ static void cc_pragma_once_add(CCPragmaOnceSet *set, const char *path) {
         return;
     }
 
-    if (set->count == set->capacity) {
-        size_t new_capacity = set->capacity == 0 ? 8 : set->capacity * 2;
-        set->paths = cc_reallocate_or_die(set->paths, new_capacity * sizeof(*set->paths));
-        set->capacity = new_capacity;
-    }
+    CC_GROW(set->paths, set->count, set->capacity, 8);
 
     set->paths[set->count] = cc_duplicate_string(path);
     set->count++;
@@ -223,54 +125,6 @@ static char *cc_get_canonical_path(const char *path) {
     return canonical;
 }
 
-static bool cc_load_file(const char *path, CCLoadedFile *file) {
-    FILE *stream;
-    long file_length;
-    size_t bytes_read;
-
-    memset(file, 0, sizeof(*file));
-
-    stream = fopen(path, "rb");
-    if (stream == NULL) {
-        return false;
-    }
-
-    if (fseek(stream, 0, SEEK_END) != 0) {
-        fclose(stream);
-        return false;
-    }
-
-    file_length = ftell(stream);
-    if (file_length < 0) {
-        fclose(stream);
-        return false;
-    }
-
-    if (fseek(stream, 0, SEEK_SET) != 0) {
-        fclose(stream);
-        return false;
-    }
-
-    file->data = cc_reallocate_or_die(NULL, (size_t)file_length + 1);
-    bytes_read = fread(file->data, 1, (size_t)file_length, stream);
-    fclose(stream);
-
-    if (bytes_read != (size_t)file_length) {
-        free(file->data);
-        file->data = NULL;
-        return false;
-    }
-
-    file->data[file_length] = '\0';
-    file->length = (size_t)file_length;
-    return true;
-}
-
-static void cc_free_loaded_file(CCLoadedFile *file) {
-    free(file->data);
-    file->data = NULL;
-    file->length = 0;
-}
 
 static void cc_free_macro(CCMacro *macro) {
     size_t index;
@@ -286,25 +140,6 @@ static void cc_free_macro(CCMacro *macro) {
     macro->parameters = NULL;
     macro->replacement = NULL;
     macro->parameter_count = 0;
-}
-
-static void cc_grow_macro_table(CCPreprocessor *preprocessor) {
-    size_t new_capacity;
-
-    new_capacity = preprocessor->macro_capacity == 0 ? 8 : preprocessor->macro_capacity * 2;
-    preprocessor->macros = cc_reallocate_or_die(preprocessor->macros, new_capacity * sizeof(*preprocessor->macros));
-    preprocessor->macro_capacity = new_capacity;
-}
-
-static void cc_grow_conditionals(CCPreprocessor *preprocessor) {
-    size_t new_capacity;
-
-    new_capacity = preprocessor->conditional_capacity == 0 ? 8 : preprocessor->conditional_capacity * 2;
-    preprocessor->conditionals = cc_reallocate_or_die(
-        preprocessor->conditionals,
-        new_capacity * sizeof(*preprocessor->conditionals)
-    );
-    preprocessor->conditional_capacity = new_capacity;
 }
 
 static CCMacro *cc_find_macro(CCPreprocessor *preprocessor, const char *name) {
@@ -346,19 +181,9 @@ static void cc_store_macro(CCPreprocessor *preprocessor, CCMacro macro) {
         return;
     }
 
-    if (preprocessor->macro_count == preprocessor->macro_capacity) {
-        cc_grow_macro_table(preprocessor);
-    }
+    CC_GROW(preprocessor->macros, preprocessor->macro_count, preprocessor->macro_capacity, 8);
 
     preprocessor->macros[preprocessor->macro_count++] = macro;
-}
-
-static bool cc_identifier_start(char ch) {
-    return isalpha((unsigned char)ch) != 0 || ch == '_';
-}
-
-static bool cc_identifier_part(char ch) {
-    return isalnum((unsigned char)ch) != 0 || ch == '_';
 }
 
 static size_t cc_skip_spaces(const char *text, size_t length, size_t index) {
@@ -385,13 +210,13 @@ static bool cc_parse_identifier(
 ) {
     size_t start;
 
-    if (*index >= length || !cc_identifier_start(text[*index])) {
+    if (*index >= length || !cc_is_identifier_start(text[*index])) {
         return false;
     }
 
     start = *index;
     (*index)++;
-    while (*index < length && cc_identifier_part(text[*index])) {
+    while (*index < length && cc_is_identifier_part(text[*index])) {
         (*index)++;
     }
 
@@ -502,13 +327,7 @@ static bool cc_parse_macro_parameters(
             goto fail;
         }
 
-        if (count == capacity) {
-            size_t new_capacity;
-
-            new_capacity = capacity == 0 ? 4 : capacity * 2;
-            items = cc_reallocate_or_die(items, new_capacity * sizeof(*items));
-            capacity = new_capacity;
-        }
+        CC_GROW(items, count, capacity, 4);
 
         items[count++] = parameter;
         *index = cc_skip_spaces(text, length, *index);
@@ -626,12 +445,7 @@ static bool cc_parse_macro_arguments(
                 char *argument;
 
                 argument = cc_trim_argument_copy(text + argument_start, *index - argument_start);
-                if (count == capacity) {
-                    size_t new_capacity;
-
-                    new_capacity = capacity == 0 ? 4 : capacity * 2;
-                    items = cc_reallocate_or_die(items, new_capacity * sizeof(*items));
-                }
+                CC_GROW(items, count, capacity, 4);
                 items[count++] = argument;
                 (*index)++;
                 *arguments = items;
@@ -647,13 +461,7 @@ static bool cc_parse_macro_arguments(
             char *argument;
 
             argument = cc_trim_argument_copy(text + argument_start, *index - argument_start);
-            if (count == capacity) {
-                size_t new_capacity;
-
-                new_capacity = capacity == 0 ? 4 : capacity * 2;
-                items = cc_reallocate_or_die(items, new_capacity * sizeof(*items));
-                capacity = new_capacity;
-            }
+            CC_GROW(items, count, capacity, 4);
             items[count++] = argument;
             (*index)++;
             argument_start = *index;
@@ -723,7 +531,7 @@ static char *cc_substitute_macro_arguments(const CCMacro *macro, char **argument
     index = 0;
 
     while (macro->replacement[index] != '\0') {
-        if (cc_identifier_start(macro->replacement[index])) {
+        if (cc_is_identifier_start(macro->replacement[index])) {
             size_t start;
             size_t end;
             char *identifier;
@@ -731,7 +539,7 @@ static char *cc_substitute_macro_arguments(const CCMacro *macro, char **argument
 
             start = index;
             index++;
-            while (cc_identifier_part(macro->replacement[index])) {
+            while (cc_is_identifier_part(macro->replacement[index])) {
                 index++;
             }
             end = index;
@@ -879,7 +687,7 @@ static char *cc_expand_text(CCPreprocessor *preprocessor, const char *text, size
             continue;
         }
 
-        if (cc_identifier_start(ch)) {
+        if (cc_is_identifier_start(ch)) {
             size_t start;
             size_t name_end;
             char *identifier;
@@ -887,7 +695,7 @@ static char *cc_expand_text(CCPreprocessor *preprocessor, const char *text, size
 
             start = index;
             index++;
-            while (index < length && cc_identifier_part(cc_text_char(text, length, index))) {
+            while (index < length && cc_is_identifier_part(cc_text_char(text, length, index))) {
                 index++;
             }
             name_end = index;
@@ -1001,9 +809,7 @@ static void cc_process_conditional(
         return;
     }
 
-    if (preprocessor->conditional_count == preprocessor->conditional_capacity) {
-        cc_grow_conditionals(preprocessor);
-    }
+    CC_GROW(preprocessor->conditionals, preprocessor->conditional_count, preprocessor->conditional_capacity, 8);
 
     parent_active = cc_current_block_active(preprocessor);
     frame = &preprocessor->conditionals[preprocessor->conditional_count++];
@@ -1031,7 +837,7 @@ static bool cc_simple_if_condition(CCPreprocessor *preprocessor, const char *tex
 
     /* Word-boundary check: "definitely" must not match "defined". */
     if (strncmp(text + index, "defined", 7) == 0
-        && (index + 7 >= length || !cc_identifier_part(text[index + 7]))) {
+        && (index + 7 >= length || !cc_is_identifier_part(text[index + 7]))) {
         index += 7;
         index = cc_skip_spaces(text, length, index);
         if (index < length && text[index] == '(') {
@@ -1310,7 +1116,7 @@ static void cc_preprocess_path(CCPreprocessor *preprocessor, const char *path, C
     }
     free(canonical_path);
 
-    if (!cc_load_file(path, &file)) {
+    if (cc_read_file(path, &file) != CC_FILE_OK) {
         cc_add_diagnostic(preprocessor, path, 0, 1, 1, 1, "unable to open source file");
         return;
     }

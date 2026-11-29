@@ -1,9 +1,11 @@
 #include "ccompiler/build.h"
 #include "ccompiler/codegen.h"
+#include "ccompiler/diagnostic.h"
 #include "ccompiler/lexer.h"
 #include "ccompiler/parser.h"
 #include "ccompiler/preprocessor.h"
 #include "ccompiler/sema.h"
+#include "ccompiler/util.h"
 #include "ccompiler/x86.h"
 
 #include <errno.h>
@@ -17,14 +19,8 @@
 typedef struct {
     bool dump_tokens;
     bool dump_ast_json;
-    bool warnings_enabled;
     bool target_x86_64;
 } CCCompilerOptions;
-
-typedef struct {
-    char *data;
-    size_t length;
-} CCLoadedFile;
 
 static CCCompilerOptions g_options;
 
@@ -40,7 +36,6 @@ static void cc_print_usage(FILE *out, const char *program_name) {
     fprintf(out, "  --dump-tokens     print token stream after lexing\n");
     fprintf(out, "  --dump-ast-json   print AST as JSON after parsing\n");
     fprintf(out, "  --target=x86_64   emit x86-64 assembly instead of textual IR\n");
-    fprintf(out, "  -Wall             enable all warnings\n");
     fprintf(out, "  -h, --help        show this help message\n");
 }
 
@@ -177,65 +172,6 @@ static void cc_format_lexeme_preview(const CCSourceView *source, CCSpan span, ch
     }
 }
 
-static bool cc_load_file(const char *path, CCLoadedFile *file) {
-    FILE *stream;
-    long file_length;
-    size_t bytes_read;
-
-    memset(file, 0, sizeof(*file));
-
-    stream = fopen(path, "rb");
-    if (stream == NULL) {
-        fprintf(stderr, "error: unable to open '%s': %s\n", path, strerror(errno));
-        return false;
-    }
-
-    if (fseek(stream, 0, SEEK_END) != 0) {
-        fprintf(stderr, "error: unable to seek '%s'\n", path);
-        fclose(stream);
-        return false;
-    }
-
-    file_length = ftell(stream);
-    if (file_length < 0) {
-        fprintf(stderr, "error: unable to determine file length for '%s'\n", path);
-        fclose(stream);
-        return false;
-    }
-
-    if (fseek(stream, 0, SEEK_SET) != 0) {
-        fprintf(stderr, "error: unable to rewind '%s'\n", path);
-        fclose(stream);
-        return false;
-    }
-
-    file->data = malloc((size_t)file_length + 1);
-    if (file->data == NULL) {
-        fprintf(stderr, "fatal: out of memory\n");
-        fclose(stream);
-        return false;
-    }
-
-    bytes_read = fread(file->data, 1, (size_t)file_length, stream);
-    if (bytes_read != (size_t)file_length) {
-        fprintf(stderr, "error: short read while loading '%s'\n", path);
-        free(file->data);
-        fclose(stream);
-        return false;
-    }
-
-    file->data[file_length] = '\0';
-    file->length = (size_t)file_length;
-    fclose(stream);
-    return true;
-}
-
-static void cc_free_loaded_file(CCLoadedFile *file) {
-    free(file->data);
-    file->data = NULL;
-    file->length = 0;
-}
-
 static void cc_print_tokens(const CCLexResult *result) {
     size_t index;
 
@@ -359,12 +295,36 @@ static void cc_ast_print_json(FILE *out, const CCAstNode *node, unsigned indent)
     fputs("}", out);
 }
 
+static bool cc_load_source_file(const char *path, CCLoadedFile *file) {
+    switch (cc_read_file(path, file)) {
+        case CC_FILE_OK:
+            return true;
+        case CC_FILE_OPEN_FAILED:
+            fprintf(stderr, "error: unable to open '%s': %s\n", path, strerror(errno));
+            return false;
+        case CC_FILE_SEEK_FAILED:
+            fprintf(stderr, "error: unable to seek '%s'\n", path);
+            return false;
+        case CC_FILE_LENGTH_FAILED:
+            fprintf(stderr, "error: unable to determine file length for '%s'\n", path);
+            return false;
+        case CC_FILE_REWIND_FAILED:
+            fprintf(stderr, "error: unable to rewind '%s'\n", path);
+            return false;
+        case CC_FILE_SHORT_READ:
+            fprintf(stderr, "error: short read while loading '%s'\n", path);
+            return false;
+    }
+
+    return false;
+}
+
 static int cc_run_lex(const char *path) {
     CCLoadedFile loaded_file;
     CCLexResult result;
     int exit_code;
 
-    if (!cc_load_file(path, &loaded_file)) {
+    if (!cc_load_source_file(path, &loaded_file)) {
         return 1;
     }
 
@@ -399,7 +359,7 @@ static int cc_run_parse(const char *path) {
     CCParseResult parse_result;
     int exit_code;
 
-    if (!cc_load_file(path, &loaded_file)) {
+    if (!cc_load_source_file(path, &loaded_file)) {
         return 1;
     }
 
@@ -503,19 +463,6 @@ static int cc_run_preprocess(const char *path) {
     return exit_code;
 }
 
-static size_t cc_count_errors(const CCDiagnostic *diagnostics, size_t count) {
-    size_t i;
-    size_t error_count = 0;
-
-    for (i = 0; i < count; i++) {
-        if (diagnostics[i].severity == CC_DIAGNOSTIC_ERROR) {
-            error_count++;
-        }
-    }
-
-    return error_count;
-}
-
 static void cc_print_sema_success(const CCSemaResult *sema_result) {
     printf("semantic analysis succeeded\n");
     printf("functions: %zu\n", sema_result->function_count);
@@ -528,11 +475,9 @@ static int cc_run_check(const char *path) {
     CCLexResult lex_result;
     CCParseResult parse_result;
     CCSemaResult sema_result;
-    CCSemaOptions sema_options;
     int exit_code;
 
     memset(&sema_result, 0, sizeof(sema_result));
-    sema_options.warnings_enabled = g_options.warnings_enabled;
 
     if (!cc_prepare_processed_translation_unit(path, &preprocess_result, &lex_result, &parse_result)) {
         cc_parse_result_free(&parse_result);
@@ -541,14 +486,12 @@ static int cc_run_check(const char *path) {
         return 1;
     }
 
-    cc_sema_check_translation_unit(&parse_result, &sema_options, &sema_result);
+    cc_sema_check_translation_unit(&parse_result, &sema_result);
     if (sema_result.diagnostics.count > 0) {
         cc_print_diagnostics(stderr, &parse_result.source, sema_result.diagnostics.items, sema_result.diagnostics.count);
-        exit_code = cc_count_errors(sema_result.diagnostics.items, sema_result.diagnostics.count) > 0 ? 1 : 0;
+        exit_code = 1;
     } else {
         exit_code = 0;
-    }
-    if (exit_code == 0) {
         cc_print_sema_success(&sema_result);
     }
 
@@ -564,7 +507,6 @@ static int cc_run_codegen(const char *path, const char *output_path, bool assemb
     CCLexResult lex_result;
     CCParseResult parse_result;
     CCSemaResult sema_result;
-    CCSemaOptions sema_options;
     CCCodegenResult codegen_result;
     CCX86Result x86_result;
     bool use_x86;
@@ -573,7 +515,6 @@ static int cc_run_codegen(const char *path, const char *output_path, bool assemb
     memset(&sema_result, 0, sizeof(sema_result));
     memset(&codegen_result, 0, sizeof(codegen_result));
     memset(&x86_result, 0, sizeof(x86_result));
-    sema_options.warnings_enabled = g_options.warnings_enabled;
     use_x86 = assemble_link || g_options.target_x86_64;
 
     if (!cc_prepare_processed_translation_unit(path, &preprocess_result, &lex_result, &parse_result)) {
@@ -583,13 +524,11 @@ static int cc_run_codegen(const char *path, const char *output_path, bool assemb
         return 1;
     }
 
-    cc_sema_check_translation_unit(&parse_result, &sema_options, &sema_result);
+    cc_sema_check_translation_unit(&parse_result, &sema_result);
     if (sema_result.diagnostics.count > 0) {
         cc_print_diagnostics(stderr, &parse_result.source, sema_result.diagnostics.items, sema_result.diagnostics.count);
-        if (cc_count_errors(sema_result.diagnostics.items, sema_result.diagnostics.count) > 0) {
-            exit_code = 1;
-            goto cleanup;
-        }
+        exit_code = 1;
+        goto cleanup;
     }
 
     cc_codegen_translation_unit(&parse_result, &codegen_result);

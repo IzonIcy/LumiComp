@@ -3,6 +3,7 @@
 
 #include <ctype.h>
 #include <stdarg.h>
+#include <limits.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -141,22 +142,6 @@ static const CCPunctuatorEntry cc_punctuator_table[] = {
 
 
 
-static void cc_grow_token_buffer(CCTokenBuffer *buffer) {
-    size_t new_capacity;
-
-    new_capacity = buffer->capacity == 0 ? 64 : buffer->capacity * 2;
-    buffer->items = cc_reallocate_or_die(buffer->items, new_capacity * sizeof(*buffer->items));
-    buffer->capacity = new_capacity;
-}
-
-static void cc_grow_diagnostic_buffer(CCDiagnosticBuffer *buffer) {
-    size_t new_capacity;
-
-    new_capacity = buffer->capacity == 0 ? 16 : buffer->capacity * 2;
-    buffer->items = cc_reallocate_or_die(buffer->items, new_capacity * sizeof(*buffer->items));
-    buffer->capacity = new_capacity;
-}
-
 static bool cc_at_end(const CCLexer *lexer) {
     return lexer->offset >= lexer->source.length;
 }
@@ -221,9 +206,7 @@ static char cc_advance(CCLexer *lexer) {
 }
 
 static void cc_add_token(CCLexer *lexer, CCTokenKind kind, CCSpan start) {
-    if (lexer->tokens.count == lexer->tokens.capacity) {
-        cc_grow_token_buffer(&lexer->tokens);
-    }
+    CC_GROW(lexer->tokens.items, lexer->tokens.count, lexer->tokens.capacity, 64);
 
     lexer->tokens.items[lexer->tokens.count].kind = kind;
     lexer->tokens.items[lexer->tokens.count].span = cc_span_from_start(lexer, start);
@@ -231,60 +214,22 @@ static void cc_add_token(CCLexer *lexer, CCTokenKind kind, CCSpan start) {
 }
 
 static void cc_add_diagnostic(CCLexer *lexer, CCSpan span, const char *format, ...) {
-    char small_buffer[256];
-    char *message;
-    int needed;
     va_list args;
-    va_list copy;
-
-    if (!cc_diagnostic_buffer_can_add(&lexer->diagnostics, CC_DIAGNOSTIC_ERROR)) {
-        return;
-    }
-
-    if (lexer->diagnostics.count == lexer->diagnostics.capacity) {
-        cc_grow_diagnostic_buffer(&lexer->diagnostics);
-    }
 
     va_start(args, format);
-    va_copy(copy, args);
-    needed = vsnprintf(small_buffer, sizeof(small_buffer), format, args);
+    cc_diagnostic_buffer_vadd(&lexer->diagnostics, span, lexer->source.length, NULL, format, args);
     va_end(args);
-
-    if (needed < 0) {
-        va_end(copy);
-        message = cc_duplicate_string("diagnostic formatting failure");
-    } else if ((size_t)needed < sizeof(small_buffer)) {
-        va_end(copy);
-        message = cc_duplicate_string(small_buffer);
-    } else {
-        size_t length;
-
-        length = (size_t)needed + 1;
-        message = cc_reallocate_or_die(NULL, length);
-        vsnprintf(message, length, format, copy);
-        va_end(copy);
-    }
-
-    if (span.length == 0 && span.offset < lexer->source.length) {
-        span.length = 1;
-    }
-
-    lexer->diagnostics.items[lexer->diagnostics.count].span = span;
-    lexer->diagnostics.items[lexer->diagnostics.count].path = NULL;
-    lexer->diagnostics.items[lexer->diagnostics.count].message = message;
-    lexer->diagnostics.items[lexer->diagnostics.count].severity = CC_DIAGNOSTIC_ERROR;
-    lexer->diagnostics.count++;
 }
 
 static void cc_report_error(CCLexer *lexer, CCSpan start, const char *message) {
     cc_add_diagnostic(lexer, cc_span_from_start(lexer, start), "%s", message);
 }
 
-static bool cc_is_identifier_start(char ch) {
+bool cc_is_identifier_start(char ch) {
     return isalpha((unsigned char)ch) != 0 || ch == '_';
 }
 
-static bool cc_is_identifier_part(char ch) {
+bool cc_is_identifier_part(char ch) {
     return isalnum((unsigned char)ch) != 0 || ch == '_';
 }
 
@@ -458,6 +403,68 @@ static void cc_consume_invalid_number_tail(CCLexer *lexer, CCSpan start, const c
     cc_report_error(lexer, start, message);
 }
 
+/* A literal wider than 64 bits has no representation here. strtoull saturates
+ * and every consumer downstream would compile the clamped value, so the range
+ * is checked once, where the source location still exists. */
+static int cc_digit_value(char ch) {
+    if (ch >= '0' && ch <= '9') {
+        return ch - '0';
+    }
+    if (ch >= 'a' && ch <= 'f') {
+        return ch - 'a' + 10;
+    }
+    if (ch >= 'A' && ch <= 'F') {
+        return ch - 'A' + 10;
+    }
+    return -1;
+}
+
+static void cc_check_integer_literal_range(CCLexer *lexer, CCSpan start) {
+    unsigned long long value;
+    unsigned int base;
+    size_t index;
+    bool overflowed;
+
+    index = start.offset;
+    if (index + 1 < lexer->offset && lexer->source.text[index] == '0') {
+        char prefix;
+
+        prefix = lexer->source.text[index + 1];
+        if (prefix == 'x' || prefix == 'X') {
+            base = 16;
+            index += 2;
+        } else if (prefix == 'b' || prefix == 'B') {
+            base = 2;
+            index += 2;
+        } else {
+            base = 8;
+            index += 1;
+        }
+    } else {
+        base = 10;
+    }
+
+    value = 0;
+    overflowed = false;
+    for (; index < lexer->offset; index++) {
+        int digit;
+
+        digit = cc_digit_value(lexer->source.text[index]);
+        if (digit < 0 || (unsigned int)digit >= base) {
+            break;
+        }
+        if (value > (ULLONG_MAX - (unsigned long long)digit) / base) {
+            overflowed = true;
+        } else if (!overflowed) {
+            value = value * base + (unsigned long long)digit;
+        }
+    }
+
+    if (overflowed) {
+        cc_report_error(lexer, start, "integer literal is too large for a 64-bit value");
+    }
+}
+
 static void cc_finish_number(CCLexer *lexer, CCSpan start, bool is_float, bool invalid_octal) {
     if (is_float) {
         cc_consume_float_suffix(lexer);
@@ -466,6 +473,7 @@ static void cc_finish_number(CCLexer *lexer, CCSpan start, bool is_float, bool i
             cc_report_error(lexer, start, "octal literal contains digits outside the range 0-7");
         }
         cc_consume_integer_suffix(lexer);
+        cc_check_integer_literal_range(lexer, start);
     }
 
     if (isdigit((unsigned char)cc_peek(lexer, 0)) != 0 || cc_is_identifier_start(cc_peek(lexer, 0))) {

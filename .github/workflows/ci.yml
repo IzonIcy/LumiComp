@@ -22,6 +22,9 @@ jobs:
       - name: Run tests
         run: make clean && make test CC=${{ matrix.cc }}
 
+      - name: Run exhaustive property sweeps
+        run: make test-extended CC=${{ matrix.cc }}
+
   analyze:
     runs-on: ubuntu-latest
 
@@ -84,3 +87,17 @@ jobs:
           mkdir -p build/fuzz-parse-corpus
           cp examples/*.c tests/*.c build/fuzz-parse-corpus/
           ./build/bin/fuzz-parse-libfuzzer -max_total_time=30 -timeout=5 -print_final_stats=1 -rss_limit_mb=2048 build/fuzz-parse-corpus
+
+      # libFuzzer writes the input that crashed it into the workspace. Without
+      # this the reproducer dies with the runner and the failure is only a log.
+      - name: Upload any crash reproducer
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-crash
+          path: |
+            crash-*
+            leak-*
+            timeout-*
+            oom-*
+          if-no-files-found: ignore

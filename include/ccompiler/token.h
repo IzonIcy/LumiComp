@@ -20,7 +20,6 @@ typedef enum {
     CC_TOKEN_STRING_LITERAL,
     CC_TOKEN_CHAR_LITERAL,
 
-    CC_TOKEN_KEYWORD_BEGIN,
     CC_TOKEN_KW_AUTO,
     CC_TOKEN_KW_BREAK,
     CC_TOKEN_KW_CASE,
@@ -65,9 +64,7 @@ typedef enum {
     CC_TOKEN_KW_NORETURN,
     CC_TOKEN_KW_STATIC_ASSERT,
     CC_TOKEN_KW_THREAD_LOCAL,
-    CC_TOKEN_KEYWORD_END,
 
-    CC_TOKEN_PUNCTUATOR_BEGIN,
     CC_TOKEN_LPAREN,
     CC_TOKEN_RPAREN,
     CC_TOKEN_LBRACE,
@@ -116,7 +113,6 @@ typedef enum {
     CC_TOKEN_LESS_EQUAL,
     CC_TOKEN_GREATER,
     CC_TOKEN_GREATER_EQUAL,
-    CC_TOKEN_PUNCTUATOR_END,
 
     CC_TOKEN_KIND_COUNT
 } CCTokenKind;
@@ -127,7 +123,5 @@ typedef struct {
 } CCToken;
 
 const char *cc_token_kind_name(CCTokenKind kind);
-bool cc_token_kind_is_keyword(CCTokenKind kind);
-bool cc_token_kind_is_punctuator(CCTokenKind kind);
 
 #endif

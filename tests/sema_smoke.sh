@@ -359,6 +359,47 @@ expect_output_contains "variable 's' has incomplete type struct"
 expect_success "$TMP_DIR/incomplete_struct_pointer_ok.c"
 expect_output_contains "semantic analysis succeeded"
 
+# The backend stages every argument in a register and has no stack arguments,
+# so a definition or call wider than the registers is rejected where it is
+# written, not silently truncated.
+cat > "$TMP_DIR/too_many_integer_parameters.c" <<'EOF'
+int seven(int a, int b, int c, int d, int e, int f, int g) {
+    return g;
+}
+
+int main(void) {
+    return 0;
+}
+EOF
+
+expect_failure "$TMP_DIR/too_many_integer_parameters.c"
+expect_output_contains "has 7 integer parameters"
+
+cat > "$TMP_DIR/too_many_float_parameters.c" <<'EOF'
+double sum9(double a, double b, double c, double d, double e, double f, double g, double h, double i) {
+    return a + b + c + d + e + f + g + h + i;
+}
+
+int main(void) {
+    return 0;
+}
+EOF
+
+expect_failure "$TMP_DIR/too_many_float_parameters.c"
+expect_output_contains "has 9 floating point parameters"
+
+cat > "$TMP_DIR/too_many_integer_arguments.c" <<'EOF'
+int printf(const char *format, ...);
+
+int main(void) {
+    printf("%d %d %d %d %d %d %d\n", 1, 2, 3, 4, 5, 6, 7);
+    return 0;
+}
+EOF
+
+expect_failure "$TMP_DIR/too_many_integer_arguments.c"
+expect_output_contains "passes 8 integer arguments"
+
 # ---- Golden end-to-end feature tests ----
 expect_success "$ROOT_DIR/tests/typedef_chain_ok.c"
 expect_failure "$ROOT_DIR/tests/typedef_chain_fail.c"

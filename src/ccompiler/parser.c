@@ -129,14 +129,6 @@ static CCSpan cc_merge_spans(CCSpan first, CCSpan second) {
     return merged;
 }
 
-static void cc_grow_diagnostic_buffer(CCDiagnosticBuffer *buffer) {
-    size_t new_capacity;
-
-    new_capacity = buffer->capacity == 0 ? 8 : buffer->capacity * 2;
-    buffer->items = cc_reallocate_or_die(buffer->items, new_capacity * sizeof(*buffer->items));
-    buffer->capacity = new_capacity;
-}
-
 static const CCToken *cc_current_token(const CCParser *parser) {
     return &parser->lex_result->tokens.items[parser->index];
 }
@@ -204,49 +196,11 @@ static CCSpan cc_span_from_start_to_previous(const CCParser *parser, CCSpan star
 }
 
 static void cc_add_diagnostic(CCParser *parser, CCSpan span, const char *format, ...) {
-    char small_buffer[256];
-    char *message;
-    int needed;
     va_list args;
-    va_list copy;
-
-    if (!cc_diagnostic_buffer_can_add(&parser->diagnostics, CC_DIAGNOSTIC_ERROR)) {
-        return;
-    }
-
-    if (parser->diagnostics.count == parser->diagnostics.capacity) {
-        cc_grow_diagnostic_buffer(&parser->diagnostics);
-    }
 
     va_start(args, format);
-    va_copy(copy, args);
-    needed = vsnprintf(small_buffer, sizeof(small_buffer), format, args);
+    cc_diagnostic_buffer_vadd(&parser->diagnostics, span, parser->lex_result->source.length, NULL, format, args);
     va_end(args);
-
-    if (needed < 0) {
-        va_end(copy);
-        message = cc_duplicate_string("diagnostic formatting failure");
-    } else if ((size_t)needed < sizeof(small_buffer)) {
-        va_end(copy);
-        message = cc_duplicate_string(small_buffer);
-    } else {
-        size_t length;
-
-        length = (size_t)needed + 1;
-        message = cc_reallocate_or_die(NULL, length);
-        vsnprintf(message, length, format, copy);
-        va_end(copy);
-    }
-
-    if (span.length == 0 && span.offset < parser->lex_result->source.length) {
-        span.length = 1;
-    }
-
-    parser->diagnostics.items[parser->diagnostics.count].span = span;
-    parser->diagnostics.items[parser->diagnostics.count].path = NULL;
-    parser->diagnostics.items[parser->diagnostics.count].message = message;
-    parser->diagnostics.items[parser->diagnostics.count].severity = CC_DIAGNOSTIC_ERROR;
-    parser->diagnostics.count++;
 }
 
 static void cc_expected(CCParser *parser, const char *message) {
@@ -318,17 +272,11 @@ static CCAstNode *cc_new_ast_node_with_owned_text(CCAstKind kind, CCSpan span, c
 }
 
 static void cc_ast_add_child(CCAstNode *node, CCAstNode *child) {
-    size_t new_capacity;
-
     if (child == NULL) {
         return;
     }
 
-    if (node->child_count == node->child_capacity) {
-        new_capacity = node->child_capacity == 0 ? 4 : node->child_capacity * 2;
-        node->children = cc_reallocate_or_die(node->children, new_capacity * sizeof(*node->children));
-        node->child_capacity = new_capacity;
-    }
+    CC_GROW(node->children, node->child_count, node->child_capacity, 4);
 
     node->children[node->child_count++] = child;
 }
@@ -361,25 +309,6 @@ static void cc_free_ast(CCAstNode *node) {
     free(node);
 }
 
-static void cc_grow_typedef_table(CCParser *parser) {
-    size_t new_capacity;
-
-    new_capacity = parser->typedef_capacity == 0 ? 8 : parser->typedef_capacity * 2;
-    parser->typedef_names = cc_reallocate_or_die(parser->typedef_names, new_capacity * sizeof(*parser->typedef_names));
-    parser->typedef_capacity = new_capacity;
-}
-
-static void cc_grow_typedef_scope_stack(CCParser *parser) {
-    size_t new_capacity;
-
-    new_capacity = parser->typedef_scope_capacity == 0 ? 8 : parser->typedef_scope_capacity * 2;
-    parser->typedef_scope_starts = cc_reallocate_or_die(
-        parser->typedef_scope_starts,
-        new_capacity * sizeof(*parser->typedef_scope_starts)
-    );
-    parser->typedef_scope_capacity = new_capacity;
-}
-
 static bool cc_typedef_name_exists(const CCParser *parser, const char *name) {
     size_t index;
 
@@ -397,9 +326,7 @@ static void cc_add_typedef_name(CCParser *parser, const char *name) {
         return;
     }
 
-    if (parser->typedef_count == parser->typedef_capacity) {
-        cc_grow_typedef_table(parser);
-    }
+    CC_GROW(parser->typedef_names, parser->typedef_count, parser->typedef_capacity, 8);
 
     parser->typedef_names[parser->typedef_count++] = cc_duplicate_string(name);
 }
@@ -421,9 +348,7 @@ static void cc_seed_typedef_table(CCParser *parser) {
 }
 
 static void cc_push_typedef_scope(CCParser *parser) {
-    if (parser->typedef_scope_count == parser->typedef_scope_capacity) {
-        cc_grow_typedef_scope_stack(parser);
-    }
+    CC_GROW(parser->typedef_scope_starts, parser->typedef_scope_count, parser->typedef_scope_capacity, 8);
 
     parser->typedef_scope_starts[parser->typedef_scope_count++] = parser->typedef_count;
 }

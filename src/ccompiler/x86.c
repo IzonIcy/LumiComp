@@ -20,13 +20,13 @@
 #define CC_ASM_RODATA_HEADER ".section .rodata"
 #endif
 
-#define CC_ASM_MAX_CALL_REGISTERS 8
-
-typedef struct {
-    char *data;
-    size_t length;
-    size_t capacity;
-} CCAsmBuilder;
+/* The System V argument registers the backend stages: %rdi %rsi %rdx %rcx
+ * %r8 %r9 for integers and pointers, %xmm0-%xmm7 for floating point. There are
+ * no stack arguments, so a call or definition wider than these is rejected at
+ * image generation instead of being truncated. */
+#define CC_ASM_MAX_INT_ARGUMENTS 6
+#define CC_ASM_MAX_FLOAT_ARGUMENTS 8
+#define CC_ASM_MAX_CALL_ARGUMENTS (CC_ASM_MAX_INT_ARGUMENTS + CC_ASM_MAX_FLOAT_ARGUMENTS)
 
 typedef struct {
     const char *start;
@@ -117,8 +117,8 @@ typedef struct {
 typedef struct {
     const CCParseResult *parse_result;
     CCDiagnosticBuffer diagnostics;
-    CCAsmBuilder output;
-    CCAsmBuilder rodata;
+    CCStringBuilder output;
+    CCStringBuilder rodata;
     CCAsmSymbol *locals;
     size_t local_count;
     size_t local_capacity;
@@ -155,49 +155,7 @@ static const char *const CC_ASM_INT_REGISTERS[7] = {"%rax", "%rcx", "%rdx", "%r8
 static const char *const CC_ASM_INT_ARGUMENTS[6] = {"%rdi", "%rsi", "%rdx", "%rcx", "%r8", "%r9"};
 static const char *const CC_ASM_INT_32[7] = {"%eax", "%ecx", "%edx", "%r8d", "%r9d", "%r10d", "%r11d"};
 
-static void cc_asm_builder_append_range(CCAsmBuilder *builder, const char *text, size_t length) {
-    size_t required;
-
-    required = builder->length + length + 1;
-    if (required > builder->capacity) {
-        size_t new_capacity;
-
-        new_capacity = builder->capacity == 0 ? 256 : builder->capacity;
-        while (new_capacity < required) {
-            new_capacity *= 2;
-        }
-
-        builder->data = cc_reallocate_or_die(builder->data, new_capacity);
-        builder->capacity = new_capacity;
-    }
-
-    if (length > 0) {
-        memcpy(builder->data + builder->length, text, length);
-    }
-    builder->length += length;
-    builder->data[builder->length] = '\0';
-}
-
-static void cc_asm_builder_append_cstring(CCAsmBuilder *builder, const char *text) {
-    cc_asm_builder_append_range(builder, text, strlen(text));
-}
-
-static char *cc_asm_builder_take(CCAsmBuilder *builder) {
-    char *data;
-
-    if (builder->data == NULL) {
-        data = cc_duplicate_string("");
-    } else {
-        data = builder->data;
-    }
-
-    builder->data = NULL;
-    builder->length = 0;
-    builder->capacity = 0;
-    return data;
-}
-
-static void cc_asm_emit_line(CCAsmBuilder *builder, const char *format, ...) {
+static void cc_asm_emit_line(CCStringBuilder *builder, const char *format, ...) {
     char stack_buffer[512];
     char *heap_buffer;
     int needed;
@@ -215,80 +173,32 @@ static void cc_asm_emit_line(CCAsmBuilder *builder, const char *format, ...) {
     }
 
     if ((size_t)needed < sizeof(stack_buffer)) {
-        cc_asm_builder_append_cstring(builder, stack_buffer);
+        cc_builder_append_cstring(builder, stack_buffer);
     } else {
         heap_buffer = cc_reallocate_or_die(NULL, (size_t)needed + 1);
         vsnprintf(heap_buffer, (size_t)needed + 1, format, copy);
-        cc_asm_builder_append_cstring(builder, heap_buffer);
+        cc_builder_append_cstring(builder, heap_buffer);
         free(heap_buffer);
     }
     va_end(copy);
 
-    cc_asm_builder_append_range(builder, "\n", 1);
-}
-
-static void cc_asm_configure_diagnostic(CCAsmContext *context, CCSpan span, const char *message) {
-    size_t index;
-
-    if (!cc_diagnostic_buffer_can_add(&context->diagnostics, CC_DIAGNOSTIC_ERROR)) {
-        free((char *)message);
-        return;
-    }
-
-    if (context->diagnostics.count == context->diagnostics.capacity) {
-        size_t new_capacity;
-
-        new_capacity = context->diagnostics.capacity == 0 ? 8 : context->diagnostics.capacity * 2;
-        context->diagnostics.items = cc_reallocate_or_die(context->diagnostics.items, new_capacity * sizeof(*context->diagnostics.items));
-        context->diagnostics.capacity = new_capacity;
-    }
-
-    if (span.length == 0 && span.offset < context->parse_result->source.length) {
-        span.length = 1;
-    }
-
-    index = context->diagnostics.count;
-    context->diagnostics.items[index].span = span;
-    context->diagnostics.items[index].path = NULL;
-    context->diagnostics.items[index].message = (char *)message;
-    context->diagnostics.items[index].severity = CC_DIAGNOSTIC_ERROR;
-    context->diagnostics.count++;
+    cc_builder_append_range(builder, "\n", 1);
 }
 
 static void cc_asm_error(CCAsmContext *context, const char *format, ...) {
-    char stack_buffer[256];
-    char *message;
-    int needed;
     CCSpan span;
     va_list args;
-    va_list copy;
 
-    va_start(args, format);
-    va_copy(copy, args);
-    needed = vsnprintf(stack_buffer, sizeof(stack_buffer), format, args);
-    va_end(args);
-
-    if (needed < 0) {
-        va_end(copy);
-        message = cc_duplicate_string("diagnostic formatting failure");
-    } else if ((size_t)needed < sizeof(stack_buffer)) {
-        va_end(copy);
-        message = cc_duplicate_string(stack_buffer);
-    } else {
-        message = cc_reallocate_or_die(NULL, (size_t)needed + 1);
-        vsnprintf(message, (size_t)needed + 1, format, copy);
-        va_end(copy);
-    }
-
-    span.offset = 0;
-    span.length = 0;
+    span = (CCSpan){0};
     if (context->function_node != NULL) {
         span = context->function_node->span;
     } else if (context->parse_result->translation_unit != NULL) {
         span = context->parse_result->translation_unit->span;
     }
 
-    cc_asm_configure_diagnostic(context, span, message);
+    va_start(args, format);
+    cc_diagnostic_buffer_vadd(&context->diagnostics, span, context->parse_result->source.length, NULL, format, args);
+    va_end(args);
     context->failed = true;
 }
 
@@ -514,7 +424,7 @@ static void cc_asm_literal_free(CCAsmLiteral *literal) {
 
 static char *cc_asm_decode_string(CCAsmSlice text, size_t *length_out) {
     const char *cursor;
-    CCAsmBuilder builder;
+    CCStringBuilder builder;
 
     memset(&builder, 0, sizeof(builder));
 
@@ -535,7 +445,7 @@ static char *cc_asm_decode_string(CCAsmSlice text, size_t *length_out) {
             break;
         }
         if (ch != '\\') {
-            cc_asm_builder_append_range(&builder, cursor, 1);
+            cc_builder_append_range(&builder, cursor, 1);
             cursor++;
             continue;
         }
@@ -547,13 +457,13 @@ static char *cc_asm_decode_string(CCAsmSlice text, size_t *length_out) {
         ch = *cursor;
         cursor++;
         switch (ch) {
-            case 'n': cc_asm_builder_append_range(&builder, "\n", 1); break;
-            case 't': cc_asm_builder_append_range(&builder, "\t", 1); break;
-            case 'r': cc_asm_builder_append_range(&builder, "\r", 1); break;
-            case 'a': cc_asm_builder_append_range(&builder, "\a", 1); break;
-            case 'b': cc_asm_builder_append_range(&builder, "\b", 1); break;
-            case 'f': cc_asm_builder_append_range(&builder, "\f", 1); break;
-            case 'v': cc_asm_builder_append_range(&builder, "\v", 1); break;
+            case 'n': cc_builder_append_range(&builder, "\n", 1); break;
+            case 't': cc_builder_append_range(&builder, "\t", 1); break;
+            case 'r': cc_builder_append_range(&builder, "\r", 1); break;
+            case 'a': cc_builder_append_range(&builder, "\a", 1); break;
+            case 'b': cc_builder_append_range(&builder, "\b", 1); break;
+            case 'f': cc_builder_append_range(&builder, "\f", 1); break;
+            case 'v': cc_builder_append_range(&builder, "\v", 1); break;
             case 'x': {
                 unsigned int value;
                 int digits;
@@ -580,7 +490,7 @@ static char *cc_asm_decode_string(CCAsmSlice text, size_t *length_out) {
                     char byte;
 
                     byte = (char)(value & 0xff);
-                    cc_asm_builder_append_range(&builder, &byte, 1);
+                    cc_builder_append_range(&builder, &byte, 1);
                 }
                 break;
             }
@@ -600,10 +510,10 @@ static char *cc_asm_decode_string(CCAsmSlice text, size_t *length_out) {
                         char byte;
 
                         byte = (char)(value & 0xff);
-                        cc_asm_builder_append_range(&builder, &byte, 1);
+                        cc_builder_append_range(&builder, &byte, 1);
                     }
                 } else {
-                    cc_asm_builder_append_range(&builder, &ch, 1);
+                    cc_builder_append_range(&builder, &ch, 1);
                 }
                 break;
         }
@@ -720,6 +630,10 @@ static bool cc_asm_type_is_array(CCAsmType type) {
 
 static bool cc_asm_type_is_float(CCAsmType type) {
     return type.pointer_depth == 0 && (type.scalar == CC_ASM_SCALAR_F32 || type.scalar == CC_ASM_SCALAR_F64);
+}
+
+static bool cc_asm_type_is_pointer(CCAsmType type) {
+    return type.pointer_depth > 0;
 }
 
 static bool cc_asm_type_is_aggregate(CCAsmType type) {
@@ -847,13 +761,7 @@ static const CCAsmSymbol *cc_asm_lookup_symbol(const CCAsmContext *context, cons
 static CCAsmSymbol *cc_asm_add_symbol(CCAsmSymbol **items, size_t *count, size_t *capacity, const char *name) {
     CCAsmSymbol *symbol;
 
-    if (*count == *capacity) {
-        size_t new_capacity;
-
-        new_capacity = *capacity == 0 ? 16 : *capacity * 2;
-        *items = cc_reallocate_or_die(*items, new_capacity * sizeof(**items));
-        *capacity = new_capacity;
-    }
+    CC_GROW(*items, *count, *capacity, 16);
 
     symbol = &(*items)[*count];
     memset(symbol, 0, sizeof(*symbol));
@@ -916,7 +824,7 @@ static const CCAsmFunction *cc_asm_lookup_function(const CCAsmContext *context, 
 /* Parses the typed parameter list between the parentheses of an IR signature.
  * Parameters are `name: type` or a bare type, and `...` ends the list. */
 static CCAsmType *cc_asm_parse_parameter_types(CCAsmContext *context, CCAsmSlice parameters, size_t *count) {
-    CCAsmSlice items[CC_ASM_MAX_CALL_REGISTERS];
+    CCAsmSlice items[CC_ASM_MAX_CALL_ARGUMENTS];
     CCAsmType *types;
     size_t item_count;
     size_t index;
@@ -926,7 +834,7 @@ static CCAsmType *cc_asm_parse_parameter_types(CCAsmContext *context, CCAsmSlice
         return NULL;
     }
 
-    item_count = cc_asm_split_list(parameters, items, CC_ASM_MAX_CALL_REGISTERS);
+    item_count = cc_asm_split_list(parameters, items, CC_ASM_MAX_CALL_ARGUMENTS);
     if (item_count == 1 && cc_asm_slice_equals(items[0], "void")) {
         return NULL;
     }
@@ -985,13 +893,7 @@ static void cc_asm_register_function(
         }
     }
 
-    if (context->function_count == context->function_capacity) {
-        size_t new_capacity;
-
-        new_capacity = context->function_capacity == 0 ? 8 : context->function_capacity * 2;
-        context->functions = cc_reallocate_or_die(context->functions, new_capacity * sizeof(*context->functions));
-        context->function_capacity = new_capacity;
-    }
+    CC_GROW(context->functions, context->function_count, context->function_capacity, 8);
 
     function = &context->functions[context->function_count];
     function->name = cc_duplicate_string(name);
@@ -1037,13 +939,7 @@ static bool cc_asm_declarator_has_array(const CCAstNode *declarator) {
 static void cc_asm_add_typedef(CCAsmContext *context, const char *name, const char *type_text, size_t pointer_depth, bool is_array) {
     CCAsmTypedef *entry;
 
-    if (context->typedef_count == context->typedef_capacity) {
-        size_t new_capacity;
-
-        new_capacity = context->typedef_capacity == 0 ? 8 : context->typedef_capacity * 2;
-        context->typedefs = cc_reallocate_or_die(context->typedefs, new_capacity * sizeof(*context->typedefs));
-        context->typedef_capacity = new_capacity;
-    }
+    CC_GROW(context->typedefs, context->typedef_count, context->typedef_capacity, 8);
 
     entry = &context->typedefs[context->typedef_count];
     entry->name = cc_duplicate_string(name);
@@ -1051,51 +947,6 @@ static void cc_asm_add_typedef(CCAsmContext *context, const char *name, const ch
     entry->pointer_depth = pointer_depth;
     entry->is_array = is_array;
     context->typedef_count++;
-}
-
-/* Joins the specifier words of a declaration, dropping storage-class words,
- * mirroring how the textual IR spells types. */
-static char *cc_asm_join_specifiers(const CCAstNode *specifiers) {
-    CCAsmBuilder builder;
-    size_t index;
-    bool first;
-
-    memset(&builder, 0, sizeof(builder));
-    first = true;
-
-    if (specifiers != NULL) {
-        for (index = 0; index < specifiers->child_count; index++) {
-            const CCAstNode *child;
-            bool skip;
-
-            child = specifiers->children[index];
-            if (child->text == NULL) {
-                continue;
-            }
-
-            skip = strcmp(child->text, "typedef") == 0
-                || strcmp(child->text, "static") == 0
-                || strcmp(child->text, "extern") == 0
-                || strcmp(child->text, "register") == 0
-                || strcmp(child->text, "auto") == 0
-                || strcmp(child->text, "inline") == 0;
-            if (skip) {
-                continue;
-            }
-
-            if (!first) {
-                cc_asm_builder_append_cstring(&builder, " ");
-            }
-            cc_asm_builder_append_cstring(&builder, child->text);
-            first = false;
-        }
-    }
-
-    if (builder.data == NULL) {
-        return cc_duplicate_string("int");
-    }
-
-    return cc_asm_builder_take(&builder);
 }
 
 static size_t cc_asm_declarator_pointer_depth(const CCAstNode *declarator) {
@@ -1172,7 +1023,7 @@ static void cc_asm_collect_typedefs(CCAsmContext *context) {
                 continue;
             }
 
-            type_text = cc_asm_join_specifiers(specifiers);
+            type_text = cc_ast_join_specifiers(specifiers);
             cc_asm_add_typedef(
                 context,
                 declarator->text,
@@ -1412,13 +1263,7 @@ static const char *cc_asm_double_label(CCAsmContext *context, double value) {
         }
     }
 
-    if (context->double_count == context->double_capacity) {
-        size_t new_capacity;
-
-        new_capacity = context->double_capacity == 0 ? 8 : context->double_capacity * 2;
-        context->doubles = cc_reallocate_or_die(context->doubles, new_capacity * sizeof(*context->doubles));
-        context->double_capacity = new_capacity;
-    }
+    CC_GROW(context->doubles, context->double_count, context->double_capacity, 8);
 
     entry = &context->doubles[context->double_count];
     entry->bits = bits;
@@ -1438,13 +1283,7 @@ static const char *cc_asm_string_label(CCAsmContext *context, const char *bytes,
         }
     }
 
-    if (context->string_count == context->string_capacity) {
-        size_t new_capacity;
-
-        new_capacity = context->string_capacity == 0 ? 8 : context->string_capacity * 2;
-        context->strings = cc_reallocate_or_die(context->strings, new_capacity * sizeof(*context->strings));
-        context->string_capacity = new_capacity;
-    }
+    CC_GROW(context->strings, context->string_count, context->string_capacity, 8);
 
     entry = &context->strings[context->string_count];
     entry->label = cc_format_string(".Lstr%zu", context->string_count);
@@ -1572,9 +1411,42 @@ static void cc_asm_load_float_into(CCAsmContext *context, CCAsmSlice operand, in
     free(memory);
 }
 
+/* A _Bool object holds 0 or 1 whatever value is stored through it, so any
+ * nonzero value is replaced by 1 before the byte is written. */
+static void cc_asm_normalize_bool(CCAsmContext *context) {
+    cc_asm_emit_line(&context->output, "  testq %%rax, %%rax");
+    cc_asm_emit_line(&context->output, "  setne %%al");
+    cc_asm_emit_line(&context->output, "  movzbq %%al, %%rax");
+}
+
+static bool cc_asm_type_is_bool(CCAsmType type) {
+    return type.pointer_depth == 0 && type.scalar == CC_ASM_SCALAR_BOOL;
+}
+
+/* Leaves 1 in %rax when the value in %rax, or in %xmm0 with from_float, is
+ * nonzero. Converting to _Bool is a truth test, not a truncation: 0.5 and NaN
+ * are both true. */
+static void cc_asm_emit_truth_value(CCAsmContext *context, bool from_float) {
+    if (!from_float) {
+        cc_asm_normalize_bool(context);
+        return;
+    }
+
+    cc_asm_emit_line(&context->output, "  xorpd %%xmm1, %%xmm1");
+    cc_asm_emit_line(&context->output, "  ucomisd %%xmm1, %%xmm0");
+    cc_asm_emit_line(&context->output, "  setne %%al");
+    cc_asm_emit_line(&context->output, "  setp %%cl");
+    cc_asm_emit_line(&context->output, "  orb %%cl, %%al");
+    cc_asm_emit_line(&context->output, "  movzbq %%al, %%rax");
+}
+
 static void cc_asm_store_integer(CCAsmContext *context, const CCAsmSymbol *symbol) {
     char *memory;
     size_t size;
+
+    if (cc_asm_type_is_bool(symbol->type)) {
+        cc_asm_normalize_bool(context);
+    }
 
     size = cc_asm_type_size(symbol->type);
     memory = cc_asm_symbol_memory(symbol);
@@ -1641,12 +1513,22 @@ static CCAsmType cc_asm_operand_type(CCAsmContext *context, CCAsmSlice operand) 
     return type;
 }
 
-static CCAsmSymbol *cc_asm_require_local(CCAsmContext *context, const char *name) {
+/* The destination of an IR assignment. A name that already resolves, as a
+ * local or as a global, keeps that object; only a name that resolves to nothing
+ * becomes a new local slot. Looking at locals alone here would give a global a
+ * private stack slot when the body assigns to it. */
+static CCAsmSymbol *cc_asm_require_symbol(CCAsmContext *context, const char *name) {
     size_t index;
 
     for (index = context->local_count; index > 0; index--) {
         if (strcmp(context->locals[index - 1].name, name) == 0) {
             return &context->locals[index - 1];
+        }
+    }
+
+    for (index = context->global_count; index > 0; index--) {
+        if (strcmp(context->globals[index - 1].name, name) == 0) {
+            return &context->globals[index - 1];
         }
     }
 
@@ -1785,10 +1667,21 @@ static CCAsmType cc_asm_place_object_type(CCAsmContext *context, const CCAsmPlac
     return type;
 }
 
-/* Type loaded by the IR 'load' instruction. The IR names an address
- * expression there, so an array decays to the address it starts at. */
+/* Type loaded by the IR 'load' instruction. The IR names an address there, so
+ * an array loads its own address and a pointer named without a dereference or a
+ * subscript loads the object it points at; only that pointee gives the width. */
 static CCAsmType cc_asm_place_load_type(CCAsmContext *context, const CCAsmPlace *place) {
-    return cc_asm_type_decay(cc_asm_place_object_type(context, place));
+    CCAsmType type;
+
+    type = cc_asm_place_object_type(context, place);
+    if (cc_asm_type_is_array(type)) {
+        return cc_asm_type_decay(type);
+    }
+    if (!place->dereference && place->index_count == 0 && cc_asm_type_is_pointer(type)) {
+        return cc_asm_type_deref(type);
+    }
+
+    return type;
 }
 
 /* Loads an operand into %xmmN as a double, converting an integer value first.
@@ -1805,10 +1698,12 @@ static void cc_asm_load_double_value(CCAsmContext *context, CCAsmSlice operand, 
 
     cc_asm_load_integer_into(context, operand, 0);
     if (type.pointer_depth == 0 && type.scalar == CC_ASM_SCALAR_U64) {
-        cc_asm_emit_line(&context->output, "  movq %%rax, %%rcx");
+        /* %r11 is scratch here; %rcx is the fourth integer argument register
+         * and staging this argument must not clobber one already loaded. */
+        cc_asm_emit_line(&context->output, "  movq %%rax, %%r11");
         cc_asm_emit_line(&context->output, "  shrq $1, %%rax");
-        cc_asm_emit_line(&context->output, "  andl $1, %%ecx");
-        cc_asm_emit_line(&context->output, "  orq %%rcx, %%rax");
+        cc_asm_emit_line(&context->output, "  andl $1, %%r11d");
+        cc_asm_emit_line(&context->output, "  orq %%r11, %%rax");
         cc_asm_emit_line(&context->output, "  cvtsi2sdq %%rax, %%xmm%d", xmm_index);
         cc_asm_emit_line(&context->output, "  addsd %%xmm%d, %%xmm%d", xmm_index, xmm_index);
         return;
@@ -1957,6 +1852,10 @@ static void cc_asm_store_place(CCAsmContext *context, const CCAsmPlace *place, C
         return;
     }
 
+    if (cc_asm_type_is_bool(type)) {
+        cc_asm_normalize_bool(context);
+    }
+
     size = cc_asm_type_size(type);
     switch (size) {
         case 1:
@@ -2011,6 +1910,53 @@ static bool cc_asm_is_binary_opcode(CCAsmSlice word) {
     return false;
 }
 
+/* `p + n` and `n + p` advance n objects and `p - n` retreats n objects, so the
+ * integer offset is scaled by the size of the pointed-to type. A constant
+ * offset is scaled while it is still a constant; a runtime offset is loaded and
+ * then multiplied. */
+static void cc_asm_emit_pointer_offset(
+    CCAsmContext *context,
+    const char *opcode,
+    CCAsmSlice pointer,
+    CCAsmSlice offset,
+    CCAsmType pointer_type,
+    CCAsmSymbol *destination
+) {
+    CCAsmLiteral literal;
+    size_t stride;
+    const char *instruction;
+
+    stride = cc_asm_type_stride(pointer_type);
+    if (stride == 0) {
+        cc_asm_error(context, "x86-64 backend cannot offset a pointer to an incomplete type");
+        return;
+    }
+
+    instruction = strcmp(opcode, "sub") == 0 ? "subq" : "addq";
+
+    cc_asm_load_integer_into(context, pointer, 0);
+    cc_asm_parse_literal(offset, &literal);
+    if (literal.kind == CC_ASM_LITERAL_INTEGER) {
+        long long scaled;
+
+        /* Wrapping here is the target's arithmetic, not the compiler's: an
+         * offset that does not fit is the program's problem, not ours. */
+        scaled = (long long)((unsigned long long)literal.integer * (unsigned long long)stride);
+        cc_asm_emit_line(&context->output, "  movabsq $%lld, %%rcx", scaled);
+        cc_asm_literal_free(&literal);
+    } else {
+        cc_asm_literal_free(&literal);
+        cc_asm_load_integer_into(context, offset, 1);
+        if (stride != 1) {
+            cc_asm_emit_line(&context->output, "  imulq $%zu, %%rcx, %%rcx", stride);
+        }
+    }
+    cc_asm_emit_line(&context->output, "  %s %%rcx, %%rax", instruction);
+
+    cc_asm_set_destination_type(destination, pointer_type);
+    cc_asm_store_integer(context, destination);
+}
+
 static void cc_asm_emit_binary(CCAsmContext *context, CCAsmSymbol *destination, CCAsmSlice opcode, CCAsmSlice left, CCAsmSlice right) {
     CCAsmType left_type;
     CCAsmType right_type;
@@ -2032,8 +1978,6 @@ static void cc_asm_emit_binary(CCAsmContext *context, CCAsmSymbol *destination, 
         is_unsigned = cc_asm_type_is_unsigned(left_type) || cc_asm_type_is_unsigned(right_type);
 
         if (is_float) {
-            const char *set_instruction;
-
             cc_asm_load_double_value(context, left, 0);
             cc_asm_load_double_value(context, right, 1);
             cc_asm_emit_line(&context->output, "  ucomisd %%xmm1, %%xmm0");
@@ -2046,17 +1990,24 @@ static void cc_asm_emit_binary(CCAsmContext *context, CCAsmSymbol *destination, 
                 cc_asm_emit_line(&context->output, "  setne %%al");
                 cc_asm_emit_line(&context->output, "  setp %%cl");
                 cc_asm_emit_line(&context->output, "  orb %%cl, %%al");
+            } else if (strcmp(opcode_text, "lt") == 0 || strcmp(opcode_text, "le") == 0) {
+                /* An unordered compare sets CF, ZF, and PF together, so setb and
+                 * setbe report "<" for NaN. Mask the carry result with the
+                 * parity result to make both false. seta and setae already read
+                 * a pair unordered also sets, so they need no mask. */
+                cc_asm_emit_line(
+                    &context->output,
+                    "  %s %%al",
+                    strcmp(opcode_text, "lt") == 0 ? "setb" : "setbe"
+                );
+                cc_asm_emit_line(&context->output, "  setnp %%cl");
+                cc_asm_emit_line(&context->output, "  andb %%cl, %%al");
             } else {
-                if (strcmp(opcode_text, "lt") == 0) {
-                    set_instruction = "setb";
-                } else if (strcmp(opcode_text, "le") == 0) {
-                    set_instruction = "setbe";
-                } else if (strcmp(opcode_text, "gt") == 0) {
-                    set_instruction = "seta";
-                } else {
-                    set_instruction = "setae";
-                }
-                cc_asm_emit_line(&context->output, "  %s %%al", set_instruction);
+                cc_asm_emit_line(
+                    &context->output,
+                    "  %s %%al",
+                    strcmp(opcode_text, "gt") == 0 ? "seta" : "setae"
+                );
             }
             cc_asm_emit_line(&context->output, "  movzbq %%al, %%rax");
         } else {
@@ -2109,6 +2060,20 @@ static void cc_asm_emit_binary(CCAsmContext *context, CCAsmSymbol *destination, 
 
         cc_asm_set_destination_type(destination, cc_asm_type_make(CC_ASM_SCALAR_F64, 0));
         cc_asm_store_float(context, destination);
+        free(opcode_text);
+        return;
+    }
+
+    if ((strcmp(opcode_text, "add") == 0 || strcmp(opcode_text, "sub") == 0)
+        && cc_asm_type_is_pointer(left_type) && !cc_asm_type_is_pointer(right_type)) {
+        cc_asm_emit_pointer_offset(context, opcode_text, left, right, left_type, destination);
+        free(opcode_text);
+        return;
+    }
+
+    if (strcmp(opcode_text, "add") == 0
+        && cc_asm_type_is_pointer(right_type) && !cc_asm_type_is_pointer(left_type)) {
+        cc_asm_emit_pointer_offset(context, opcode_text, right, left, right_type, destination);
         free(opcode_text);
         return;
     }
@@ -2282,9 +2247,16 @@ static void cc_asm_emit_cast(CCAsmContext *context, CCAsmSymbol *destination, CC
 
     if (cc_asm_type_is_float(operand_type)) {
         cc_asm_load_float_into(context, operand, 0);
-        cc_asm_emit_line(&context->output, "  cvttsd2siq %%xmm0, %%rax");
+        if (cc_asm_type_is_bool(target_type)) {
+            cc_asm_emit_truth_value(context, true);
+        } else {
+            cc_asm_emit_line(&context->output, "  cvttsd2siq %%xmm0, %%rax");
+        }
     } else {
         cc_asm_load_integer_into(context, operand, 0);
+        if (cc_asm_type_is_bool(target_type)) {
+            cc_asm_emit_truth_value(context, false);
+        }
     }
 
     size = cc_asm_type_size(target_type);
@@ -2324,7 +2296,7 @@ static void cc_asm_emit_call(CCAsmContext *context, CCAsmSymbol *destination, CC
     const char *open;
     const char *close;
     CCAsmSlice callee_slice;
-    CCAsmSlice arguments[CC_ASM_MAX_CALL_REGISTERS];
+    CCAsmSlice arguments[CC_ASM_MAX_CALL_ARGUMENTS];
     size_t argument_count;
     char *callee;
     const CCAsmFunction *function;
@@ -2362,7 +2334,7 @@ static void cc_asm_emit_call(CCAsmContext *context, CCAsmSymbol *destination, CC
         argument_slice.end = close - 1;
         argument_count = 0;
         if (argument_slice.start < argument_slice.end) {
-            argument_count = cc_asm_split_list(argument_slice, arguments, CC_ASM_MAX_CALL_REGISTERS);
+            argument_count = cc_asm_split_list(argument_slice, arguments, CC_ASM_MAX_CALL_ARGUMENTS);
         }
     }
 
@@ -2382,16 +2354,16 @@ static void cc_asm_emit_call(CCAsmContext *context, CCAsmSymbol *destination, CC
         pass_as_float = has_expected ? cc_asm_type_is_float(expected) : cc_asm_type_is_float(type);
 
         if (pass_as_float) {
-            if (float_index >= 8) {
-                cc_asm_error(context, "x86-64 backend supports at most 8 floating point call arguments");
+            if (float_index >= CC_ASM_MAX_FLOAT_ARGUMENTS) {
+                cc_asm_error(context, "x86-64 backend supports at most %d floating point call arguments", CC_ASM_MAX_FLOAT_ARGUMENTS);
                 free(callee);
                 return;
             }
             cc_asm_load_double_value(context, arguments[index], float_index);
             float_index++;
         } else {
-            if (integer_index >= 6) {
-                cc_asm_error(context, "x86-64 backend supports at most 6 integer call arguments");
+            if (integer_index >= CC_ASM_MAX_INT_ARGUMENTS) {
+                cc_asm_error(context, "x86-64 backend supports at most %d integer call arguments", CC_ASM_MAX_INT_ARGUMENTS);
                 free(callee);
                 return;
             }
@@ -2584,7 +2556,11 @@ static void cc_asm_emit_assignment(CCAsmContext *context, CCAsmSlice lhs, CCAsmS
                 cc_asm_store_place(context, &place, place_type, true);
             } else if (scratch != NULL && cc_asm_type_is_float(scratch->type)) {
                 cc_asm_load_float_into(context, scratch_slice, 0);
-                cc_asm_emit_line(&context->output, "  cvttsd2siq %%xmm0, %%rax");
+                if (cc_asm_type_is_bool(place_type)) {
+                    cc_asm_emit_truth_value(context, true);
+                } else {
+                    cc_asm_emit_line(&context->output, "  cvttsd2siq %%xmm0, %%rax");
+                }
                 cc_asm_store_place(context, &place, place_type, false);
             } else {
                 cc_asm_load_integer_into(context, scratch_slice, 0);
@@ -2600,7 +2576,11 @@ static void cc_asm_emit_assignment(CCAsmContext *context, CCAsmSlice lhs, CCAsmS
             cc_asm_store_place(context, &place, place_type, true);
         } else if (cc_asm_type_is_float(cc_asm_operand_type(context, rhs))) {
             cc_asm_load_float_into(context, rhs, 0);
-            cc_asm_emit_line(&context->output, "  cvttsd2siq %%xmm0, %%rax");
+            if (cc_asm_type_is_bool(place_type)) {
+                cc_asm_emit_truth_value(context, true);
+            } else {
+                cc_asm_emit_line(&context->output, "  cvttsd2siq %%xmm0, %%rax");
+            }
             cc_asm_store_place(context, &place, place_type, false);
         } else {
             cc_asm_load_integer_into(context, rhs, 0);
@@ -2610,7 +2590,7 @@ static void cc_asm_emit_assignment(CCAsmContext *context, CCAsmSlice lhs, CCAsmS
         return;
     }
 
-    destination = cc_asm_require_local(context, lhs_text);
+    destination = cc_asm_require_symbol(context, lhs_text);
     free(lhs_text);
 
     cursor = rhs.start;
@@ -2726,7 +2706,11 @@ static void cc_asm_emit_assignment(CCAsmContext *context, CCAsmSlice lhs, CCAsmS
         if (literal.kind == CC_ASM_LITERAL_FLOAT) {
             if (destination->declared && !cc_asm_type_is_float(destination->type)) {
                 cc_asm_load_float_into(context, whole, 0);
-                cc_asm_emit_line(&context->output, "  cvttsd2siq %%xmm0, %%rax");
+                if (cc_asm_type_is_bool(destination->type)) {
+                    cc_asm_emit_truth_value(context, true);
+                } else {
+                    cc_asm_emit_line(&context->output, "  cvttsd2siq %%xmm0, %%rax");
+                }
                 cc_asm_store_integer(context, destination);
             } else {
                 cc_asm_set_destination_type(destination, cc_asm_type_make(CC_ASM_SCALAR_F64, 0));
@@ -2760,7 +2744,11 @@ static void cc_asm_emit_assignment(CCAsmContext *context, CCAsmSlice lhs, CCAsmS
                 cc_asm_store_float(context, destination);
             } else if (cc_asm_type_is_float(source_type)) {
                 cc_asm_load_float_into(context, whole, 0);
-                cc_asm_emit_line(&context->output, "  cvttsd2siq %%xmm0, %%rax");
+                if (cc_asm_type_is_bool(destination->type)) {
+                    cc_asm_emit_truth_value(context, true);
+                } else {
+                    cc_asm_emit_line(&context->output, "  cvttsd2siq %%xmm0, %%rax");
+                }
                 cc_asm_store_integer(context, destination);
             } else {
                 cc_asm_load_integer_into(context, whole, 0);
@@ -2776,8 +2764,8 @@ static const char *cc_asm_int_argument_32(int index) {
     return names[index];
 }
 
-static void cc_asm_int_argument_sized(int index, size_t size, char *buffer, size_t capacity) {
-    static const char *const names[6][4] = {
+static bool cc_asm_int_argument_sized(int index, size_t size, char *buffer, size_t capacity) {
+    static const char *const names[CC_ASM_MAX_INT_ARGUMENTS][4] = {
         {"%rdi", "%edi", "%di", "%dil"},
         {"%rsi", "%esi", "%si", "%sil"},
         {"%rdx", "%edx", "%dx", "%dl"},
@@ -2787,8 +2775,13 @@ static void cc_asm_int_argument_sized(int index, size_t size, char *buffer, size
     };
     int column;
 
+    if (index < 0 || index >= CC_ASM_MAX_INT_ARGUMENTS) {
+        return false;
+    }
+
     column = size == 8 ? 0 : size == 4 ? 1 : size == 2 ? 2 : 3;
     snprintf(buffer, capacity, "%s", names[index][column]);
+    return true;
 }
 
 static void cc_asm_emit_jump(CCAsmContext *context, CCAsmSlice label) {
@@ -2834,13 +2827,23 @@ static void cc_asm_emit_epilogue(CCAsmContext *context) {
 
 static void cc_asm_emit_return(CCAsmContext *context, CCAsmSlice value, bool has_value) {
     if (has_value) {
+        bool from_float;
+
+        from_float = cc_asm_type_is_float(cc_asm_operand_type(context, value));
         if (cc_asm_type_is_float(context->function_return_type)) {
             cc_asm_load_double_value(context, value, 0);
-        } else if (cc_asm_type_is_float(cc_asm_operand_type(context, value))) {
+        } else if (from_float) {
             cc_asm_load_float_into(context, value, 0);
-            cc_asm_emit_line(&context->output, "  cvttsd2siq %%xmm0, %%rax");
+            if (cc_asm_type_is_bool(context->function_return_type)) {
+                cc_asm_emit_truth_value(context, true);
+            } else {
+                cc_asm_emit_line(&context->output, "  cvttsd2siq %%xmm0, %%rax");
+            }
         } else {
             cc_asm_load_integer_into(context, value, 0);
+            if (cc_asm_type_is_bool(context->function_return_type)) {
+                cc_asm_emit_truth_value(context, false);
+            }
         }
     }
 
@@ -2998,18 +3001,21 @@ static void cc_asm_emit_parameter(CCAsmContext *context, const CCAsmSymbol *symb
     size = cc_asm_parameter_width(symbol->type);
 
     if (cc_asm_type_is_float(symbol->type)) {
-        cc_asm_emit_line(&context->output, "  movsd %%xmm%d, %s", float_index, memory);
-    } else {
-        cc_asm_int_argument_sized(integer_index, size, registry, sizeof(registry));
-        if (size == 8) {
-            cc_asm_emit_line(&context->output, "  movq %s, %s", registry, memory);
-        } else if (size == 4) {
-            cc_asm_emit_line(&context->output, "  movl %s, %s", registry, memory);
-        } else if (size == 2) {
-            cc_asm_emit_line(&context->output, "  movw %s, %s", registry, memory);
+        if (float_index >= CC_ASM_MAX_FLOAT_ARGUMENTS) {
+            cc_asm_error(context, "x86-64 backend supports at most %d floating point parameters", CC_ASM_MAX_FLOAT_ARGUMENTS);
         } else {
-            cc_asm_emit_line(&context->output, "  movb %s, %s", registry, memory);
+            cc_asm_emit_line(&context->output, "  movsd %%xmm%d, %s", float_index, memory);
         }
+    } else if (!cc_asm_int_argument_sized(integer_index, size, registry, sizeof(registry))) {
+        cc_asm_error(context, "x86-64 backend supports at most %d integer parameters", CC_ASM_MAX_INT_ARGUMENTS);
+    } else if (size == 8) {
+        cc_asm_emit_line(&context->output, "  movq %s, %s", registry, memory);
+    } else if (size == 4) {
+        cc_asm_emit_line(&context->output, "  movl %s, %s", registry, memory);
+    } else if (size == 2) {
+        cc_asm_emit_line(&context->output, "  movw %s, %s", registry, memory);
+    } else {
+        cc_asm_emit_line(&context->output, "  movb %s, %s", registry, memory);
     }
 
     free(memory);
@@ -3201,8 +3207,7 @@ static void cc_asm_emit_function(CCAsmContext *context, CCAsmSlice signature, ch
             } else {
                 cc_asm_emit_parameter(context, symbol, integer_index, float_index);
                 integer_index++;
-            }
-        }
+            }        }
     }
 
     had_terminator = false;
@@ -3439,7 +3444,7 @@ static void cc_asm_emit_constants(CCAsmContext *context) {
         cc_asm_emit_line(&context->output, "%s", CC_ASM_RODATA_HEADER);
 
         for (index = 0; index < context->string_count; index++) {
-            CCAsmBuilder bytes;
+            CCStringBuilder bytes;
             const CCAsmString *entry;
             size_t offset;
 
@@ -3457,14 +3462,14 @@ static void cc_asm_emit_constants(CCAsmContext *context) {
                     limit = 16;
                 }
 
-                cc_asm_builder_append_cstring(&bytes, "  .byte ");
+                cc_builder_append_cstring(&bytes, "  .byte ");
                 for (position = 0; position < limit; position++) {
                     snprintf(item, sizeof(item), "%s%u", position == 0 ? "" : ",", (unsigned)(unsigned char)entry->bytes[offset + position]);
-                    cc_asm_builder_append_cstring(&bytes, item);
+                    cc_builder_append_cstring(&bytes, item);
                 }
-                cc_asm_builder_append_cstring(&bytes, "\n");
+                cc_builder_append_cstring(&bytes, "\n");
             }
-            cc_asm_builder_append_cstring(&context->output, bytes.data == NULL ? "" : bytes.data);
+            cc_builder_append_cstring(&context->output, bytes.data == NULL ? "" : bytes.data);
             free(bytes.data);
         }
     }
@@ -3665,6 +3670,7 @@ void cc_x86_translation_unit(const CCParseResult *parse_result, const char *ir_t
             symbol = cc_asm_add_symbol(&context.globals, &context.global_count, &context.global_capacity, name_text);
             symbol->type = cc_asm_type_from_text(&context, type_text);
             symbol->global_label = cc_format_string("%s%s", CC_ASM_GLOBAL_PREFIX, name_text);
+            symbol->declared = true;
             free(name_text);
             free(type_text);
             continue;
@@ -3712,7 +3718,9 @@ void cc_x86_translation_unit(const CCParseResult *parse_result, const char *ir_t
                         break;
                     }
                     context.globals[position].has_initializer = true;
-                    context.globals[position].initializer = literal.integer;
+                    context.globals[position].initializer = cc_asm_type_is_bool(context.globals[position].type)
+                        ? (literal.integer != 0)
+                        : literal.integer;
                     cc_asm_literal_free(&literal);
                     free(lhs_text);
                     continue;
@@ -3759,7 +3767,7 @@ void cc_x86_translation_unit(const CCParseResult *parse_result, const char *ir_t
     cc_asm_emit_globals(&context);
     cc_asm_emit_constants(&context);
 
-    result->text = cc_asm_builder_take(&context.output);
+    result->text = cc_builder_take_string(&context.output);
     result->diagnostics = context.diagnostics;
 
     for (index = 0; index < context.local_count; index++) {

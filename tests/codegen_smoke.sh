@@ -79,7 +79,7 @@ int main(int value) {
 EOF
 
 expect_success "$ROOT_DIR/examples/feature_showcase.c"
-expect_output_contains "func mix(seed: ulong, scale: double) -> ulong"
+expect_output_contains "func mix(seed: unsigned long, scale: double) -> unsigned long"
 expect_output_contains "jump for.cond."
 expect_output_contains "call mix(7, 0.25)"
 expect_output_contains "cast int"

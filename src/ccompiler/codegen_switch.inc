@@ -1,10 +1,7 @@
 static void cc_grow_switch_layout(CCSwitchLayout *layout) {
-    size_t new_capacity;
-
-    new_capacity = layout->case_capacity == 0 ? 4 : layout->case_capacity * 2;
-    layout->case_nodes = cc_reallocate_or_die(layout->case_nodes, new_capacity * sizeof(*layout->case_nodes));
-    layout->case_values = cc_reallocate_or_die(layout->case_values, new_capacity * sizeof(*layout->case_values));
-    layout->case_capacity = new_capacity;
+    layout->case_capacity = cc_next_capacity(layout->case_capacity, 4);
+    layout->case_nodes = cc_reallocate_or_die(layout->case_nodes, layout->case_capacity * sizeof(*layout->case_nodes));
+    layout->case_values = cc_reallocate_or_die(layout->case_values, layout->case_capacity * sizeof(*layout->case_values));
 }
 
 static void cc_switch_layout_add_case(CCSwitchLayout *layout, const CCAstNode *case_node, long long value) {

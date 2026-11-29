@@ -67,5 +67,7 @@ void cc_parse_translation_unit(const CCLexResult *lex_result, CCParseResult *res
 void cc_parse_result_free(CCParseResult *result);
 void cc_ast_print(FILE *out, const CCAstNode *node, unsigned indent);
 const char *cc_ast_kind_name(CCAstKind kind);
+bool cc_ast_specifiers_contain_text(const CCAstNode *specifiers, const char *text);
+char *cc_ast_join_specifiers(const CCAstNode *specifiers);
 
 #endif

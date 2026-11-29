@@ -1,24 +1,57 @@
 #ifndef CCOMPILER_UTIL_H
 #define CCOMPILER_UTIL_H
 
+#include <stdarg.h>
 #include <stdbool.h>
 #include <stddef.h>
 
-#include "ccompiler/lexer.h"
+/* Growable byte buffer used by the stages that render text. */
+typedef struct {
+    char *data;
+    size_t length;
+    size_t capacity;
+} CCStringBuilder;
+
+void cc_builder_append_range(CCStringBuilder *builder, const char *text, size_t length);
+void cc_builder_append_cstring(CCStringBuilder *builder, const char *text);
+void cc_builder_append_char(CCStringBuilder *builder, char ch);
+char *cc_builder_take_string(CCStringBuilder *builder);
+
+typedef struct {
+    char *data;
+    size_t length;
+} CCLoadedFile;
+
+/* Why a file could not be loaded. The boundary decides what to print. */
+typedef enum {
+    CC_FILE_OK = 0,
+    CC_FILE_OPEN_FAILED,
+    CC_FILE_SEEK_FAILED,
+    CC_FILE_LENGTH_FAILED,
+    CC_FILE_REWIND_FAILED,
+    CC_FILE_SHORT_READ
+} CCFileStatus;
+
+/* Reads the whole file at path into memory. */
+CCFileStatus cc_read_file(const char *path, CCLoadedFile *file);
+void cc_free_loaded_file(CCLoadedFile *file);
+
+/* Next capacity for a doubling array: initial when empty, else twice the
+ * current capacity. Callers reallocate their own storage. */
+size_t cc_next_capacity(size_t capacity, size_t initial);
 
 void *cc_reallocate_or_die(void *memory, size_t size);
 char *cc_duplicate_string(const char *text);
 char *cc_duplicate_range(const char *text, size_t length);
+char *cc_format_message(const char *format, va_list args);
 char *cc_format_string(const char *format, ...);
 
-/* Cap on diagnostics per stage. Keep below 256: diagnostic buffers double
- * from 8 or 16 slots, so capacity always exceeds the cap when it is hit. */
-#define CC_MAX_DIAGNOSTICS 200
-
-/* Returns true if another diagnostic may be recorded. The first call past
- * the cap records a single overflow notice; later calls are dropped.
- * Guards against unbounded memory growth from error cascades on
- * pathological input (e.g. deeply nested or non-advancing parse errors). */
-bool cc_diagnostic_buffer_can_add(CCDiagnosticBuffer *buffer, CCDiagnosticSeverity severity);
+/* Grows a doubling array to hold one more element when it is full. */
+#define CC_GROW(items, count, capacity, initial) do {                  \
+    if ((count) == (capacity)) {                                       \
+        (capacity) = cc_next_capacity((capacity), (initial));           \
+        (items) = cc_reallocate_or_die((items), (capacity) * sizeof(*(items))); \
+    }                                                                  \
+} while (0)
 
 #endif

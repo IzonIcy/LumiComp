@@ -1,4 +1,5 @@
 #include "ccompiler/sema.h"
+#include "ccompiler/string_index.h"
 #include "ccompiler/util.h"
 
 #include <stdarg.h>
@@ -8,6 +9,13 @@
 #include <string.h>
 
 #define CC_ARRAY_COUNT(array) (sizeof(array) / sizeof((array)[0]))
+
+/* The x86-64 backend passes every argument in a register, six for integers and
+ * pointers and eight for floating point, and does not stage stack arguments. A
+ * definition or a call that needs more is rejected here, with a location,
+ * rather than truncated or spilled into a register the callee never gets. */
+#define CC_MAX_INTEGER_ARGUMENTS 6
+#define CC_MAX_FLOAT_ARGUMENTS 8
 
 typedef enum {
     CC_SEMA_TYPE_INVALID,
@@ -68,19 +76,30 @@ typedef struct {
     CCSpan span;
 } CCTagSymbol;
 
+/* Owns a scope's elements and the index over their names, so an element
+ * cannot be added without being findable. Zeroed storage is empty. */
 typedef struct {
-    CCSymbol *symbols;
+    CCSymbol *items;
     size_t count;
     size_t capacity;
-    CCTagSymbol *tags;
-    size_t tag_count;
-    size_t tag_capacity;
+    CCStringIndex index;
+} CCSymbolTable;
+
+typedef struct {
+    CCTagSymbol *items;
+    size_t count;
+    size_t capacity;
+    CCStringIndex index;
+} CCTagTable;
+
+typedef struct {
+    CCSymbolTable symbols;
+    CCTagTable tags;
 } CCScope;
 
 typedef struct {
     const CCSemaType *type;
     bool is_lvalue;
-    bool is_function_designator;
     bool ok;
 } CCSemaExpr;
 
@@ -100,7 +119,6 @@ typedef struct {
 
 typedef struct {
     const CCParseResult *parse_result;
-    const CCSemaOptions *options;
     CCDiagnosticBuffer diagnostics;
     CCScope *scopes;
     size_t scope_count;
@@ -195,116 +213,12 @@ static bool cc_type_equal(const CCSemaType *left, const CCSemaType *right);
 
 
 
-static void cc_grow_diagnostic_buffer(CCDiagnosticBuffer *buffer) {
-    size_t new_capacity;
-
-    new_capacity = buffer->capacity == 0 ? 8 : buffer->capacity * 2;
-    buffer->items = cc_reallocate_or_die(buffer->items, new_capacity * sizeof(*buffer->items));
-    buffer->capacity = new_capacity;
-}
-
 static void cc_add_diagnostic(CCSemaContext *context, CCSpan span, const char *format, ...) {
-    char small_buffer[256];
-    char *message;
-    int needed;
     va_list args;
-    va_list copy;
-
-    if (!cc_diagnostic_buffer_can_add(&context->diagnostics, CC_DIAGNOSTIC_ERROR)) {
-        return;
-    }
-
-    if (context->diagnostics.count == context->diagnostics.capacity) {
-        cc_grow_diagnostic_buffer(&context->diagnostics);
-    }
 
     va_start(args, format);
-    va_copy(copy, args);
-    needed = vsnprintf(small_buffer, sizeof(small_buffer), format, args);
+    cc_diagnostic_buffer_vadd(&context->diagnostics, span, context->parse_result->source.length, NULL, format, args);
     va_end(args);
-
-    if (needed < 0) {
-        va_end(copy);
-        message = cc_duplicate_string("diagnostic formatting failure");
-    } else if ((size_t)needed < sizeof(small_buffer)) {
-        va_end(copy);
-        message = cc_duplicate_string(small_buffer);
-    } else {
-        size_t length;
-
-        length = (size_t)needed + 1;
-        message = cc_reallocate_or_die(NULL, length);
-        vsnprintf(message, length, format, copy);
-        va_end(copy);
-    }
-
-    if (span.length == 0 && span.offset < context->parse_result->source.length) {
-        span.length = 1;
-    }
-
-    context->diagnostics.items[context->diagnostics.count].span = span;
-    context->diagnostics.items[context->diagnostics.count].path = NULL;
-    context->diagnostics.items[context->diagnostics.count].message = message;
-    context->diagnostics.items[context->diagnostics.count].severity = CC_DIAGNOSTIC_ERROR;
-    context->diagnostics.count++;
-}
-
-static void cc_add_warning(CCSemaContext *context, CCSpan span, const char *format, ...) {
-    char small_buffer[256];
-    char *message;
-    int needed;
-    va_list args;
-    va_list copy;
-
-    if (!context->options->warnings_enabled) {
-        return;
-    }
-
-    if (!cc_diagnostic_buffer_can_add(&context->diagnostics, CC_DIAGNOSTIC_WARNING)) {
-        return;
-    }
-
-    if (context->diagnostics.count == context->diagnostics.capacity) {
-        cc_grow_diagnostic_buffer(&context->diagnostics);
-    }
-
-    va_start(args, format);
-    va_copy(copy, args);
-    needed = vsnprintf(small_buffer, sizeof(small_buffer), format, args);
-    va_end(args);
-
-    if (needed < 0) {
-        va_end(copy);
-        message = cc_duplicate_string("diagnostic formatting failure");
-    } else if ((size_t)needed < sizeof(small_buffer)) {
-        va_end(copy);
-        message = cc_duplicate_string(small_buffer);
-    } else {
-        size_t length;
-
-        length = (size_t)needed + 1;
-        message = cc_reallocate_or_die(NULL, length);
-        vsnprintf(message, length, format, copy);
-        va_end(copy);
-    }
-
-    if (span.length == 0 && span.offset < context->parse_result->source.length) {
-        span.length = 1;
-    }
-
-    context->diagnostics.items[context->diagnostics.count].span = span;
-    context->diagnostics.items[context->diagnostics.count].path = NULL;
-    context->diagnostics.items[context->diagnostics.count].message = message;
-    context->diagnostics.items[context->diagnostics.count].severity = CC_DIAGNOSTIC_WARNING;
-    context->diagnostics.count++;
-}
-
-static void cc_grow_label_records(CCLabelRecord **items, size_t *capacity) {
-    size_t new_capacity;
-
-    new_capacity = *capacity == 0 ? 8 : *capacity * 2;
-    *items = cc_reallocate_or_die(*items, new_capacity * sizeof(**items));
-    *capacity = new_capacity;
 }
 
 static const CCLabelRecord *cc_find_label_record(const CCLabelRecord *items, size_t count, const char *name) {
@@ -342,9 +256,7 @@ static void cc_add_defined_label(CCSemaContext *context, const char *name, CCSpa
         return;
     }
 
-    if (context->defined_label_count == context->defined_label_capacity) {
-        cc_grow_label_records(&context->defined_labels, &context->defined_label_capacity);
-    }
+    CC_GROW(context->defined_labels, context->defined_label_count, context->defined_label_capacity, 8);
 
     context->defined_labels[context->defined_label_count].name = cc_duplicate_string(name);
     context->defined_labels[context->defined_label_count].span = span;
@@ -356,9 +268,7 @@ static void cc_add_goto_reference(CCSemaContext *context, const char *name, CCSp
         return;
     }
 
-    if (context->goto_reference_count == context->goto_reference_capacity) {
-        cc_grow_label_records(&context->goto_references, &context->goto_reference_capacity);
-    }
+    CC_GROW(context->goto_references, context->goto_reference_count, context->goto_reference_capacity, 8);
 
     context->goto_references[context->goto_reference_count].name = cc_duplicate_string(name);
     context->goto_references[context->goto_reference_count].span = span;
@@ -378,30 +288,8 @@ static void cc_clear_label_records(CCLabelRecord **items, size_t *count, size_t 
     *capacity = 0;
 }
 
-static void cc_grow_switch_records(CCSemaContext *context) {
-    size_t new_capacity;
-
-    new_capacity = context->switch_record_capacity == 0 ? 4 : context->switch_record_capacity * 2;
-    context->switch_records = cc_reallocate_or_die(
-        context->switch_records,
-        new_capacity * sizeof(*context->switch_records)
-    );
-    context->switch_record_capacity = new_capacity;
-}
-
-static void cc_grow_switch_cases(CCSwitchRecord *record) {
-    size_t new_capacity;
-
-    new_capacity = record->case_capacity == 0 ? 4 : record->case_capacity * 2;
-    record->case_values = cc_reallocate_or_die(record->case_values, new_capacity * sizeof(*record->case_values));
-    record->case_spans = cc_reallocate_or_die(record->case_spans, new_capacity * sizeof(*record->case_spans));
-    record->case_capacity = new_capacity;
-}
-
 static void cc_push_switch_record(CCSemaContext *context) {
-    if (context->switch_record_count == context->switch_record_capacity) {
-        cc_grow_switch_records(context);
-    }
+    CC_GROW(context->switch_records, context->switch_record_count, context->switch_record_capacity, 4);
 
     memset(&context->switch_records[context->switch_record_count], 0, sizeof(context->switch_records[0]));
     context->switch_record_count++;
@@ -438,7 +326,9 @@ static void cc_record_switch_case(CCSemaContext *context, long long value, CCSpa
     }
 
     if (record->case_count == record->case_capacity) {
-        cc_grow_switch_cases(record);
+        record->case_capacity = cc_next_capacity(record->case_capacity, 4);
+        record->case_values = cc_reallocate_or_die(record->case_values, record->case_capacity * sizeof(*record->case_values));
+        record->case_spans = cc_reallocate_or_die(record->case_spans, record->case_capacity * sizeof(*record->case_spans));
     }
 
     record->case_values[record->case_count] = value;
@@ -492,57 +382,107 @@ static void cc_clear_switch_records(CCSemaContext *context) {
     context->switch_record_capacity = 0;
 }
 
-static void cc_grow_scopes(CCSemaContext *context) {
-    size_t new_capacity;
-
-    new_capacity = context->scope_capacity == 0 ? 4 : context->scope_capacity * 2;
-    context->scopes = cc_reallocate_or_die(context->scopes, new_capacity * sizeof(*context->scopes));
-    context->scope_capacity = new_capacity;
-}
-
-static void cc_grow_symbols(CCScope *scope) {
-    size_t new_capacity;
-
-    new_capacity = scope->capacity == 0 ? 8 : scope->capacity * 2;
-    scope->symbols = cc_reallocate_or_die(scope->symbols, new_capacity * sizeof(*scope->symbols));
-    scope->capacity = new_capacity;
-}
-
-static void cc_grow_tags(CCScope *scope) {
-    size_t new_capacity;
-
-    new_capacity = scope->tag_capacity == 0 ? 4 : scope->tag_capacity * 2;
-    scope->tags = cc_reallocate_or_die(scope->tags, new_capacity * sizeof(*scope->tags));
-    scope->tag_capacity = new_capacity;
-}
-
 static void cc_push_scope(CCSemaContext *context) {
-    if (context->scope_count == context->scope_capacity) {
-        cc_grow_scopes(context);
-    }
+    CC_GROW(context->scopes, context->scope_count, context->scope_capacity, 4);
 
     memset(&context->scopes[context->scope_count], 0, sizeof(context->scopes[context->scope_count]));
     context->scope_count++;
 }
 
-static void cc_free_scope(CCScope *scope) {
+/* Returns the slot the next symbol occupies, growing the array when it is
+ * full. */
+static CCSymbol *cc_symbol_table_slot(CCSymbolTable *table) {
+    CC_GROW(table->items, table->count, table->capacity, 8);
+
+    return table->items + table->count;
+}
+
+static CCSymbol *cc_symbol_table_add(CCSymbolTable *table, const char *name) {
+    CCSymbol *symbol;
+
+    symbol = cc_symbol_table_slot(table);
+    symbol->name = cc_duplicate_string(name);
+    cc_string_index_insert(&table->index, symbol->name, table->count);
+    table->count++;
+    return symbol;
+}
+
+static const CCSymbol *cc_symbol_table_find_const(const CCSymbolTable *table, const char *name) {
+    size_t position;
+
+    position = cc_string_index_find(&table->index, name);
+    if (position == CC_STRING_INDEX_NONE) {
+        return NULL;
+    }
+
+    return &table->items[position];
+}
+
+/* The caller writes through the result. */
+static CCSymbol *cc_symbol_table_find(CCSymbolTable *table, const char *name) {
+    return (CCSymbol *)cc_symbol_table_find_const(table, name);
+}
+
+static void cc_symbol_table_free(CCSymbolTable *table) {
     size_t index;
 
-    for (index = 0; index < scope->count; index++) {
-        free(scope->symbols[index].name);
-    }
-    for (index = 0; index < scope->tag_count; index++) {
-        free(scope->tags[index].name);
+    for (index = 0; index < table->count; index++) {
+        free(table->items[index].name);
     }
 
-    free(scope->symbols);
-    free(scope->tags);
-    scope->symbols = NULL;
-    scope->count = 0;
-    scope->capacity = 0;
-    scope->tags = NULL;
-    scope->tag_count = 0;
-    scope->tag_capacity = 0;
+    cc_string_index_free(&table->index);
+    free(table->items);
+    memset(table, 0, sizeof(*table));
+}
+
+/* Returns the slot the next tag occupies, growing the array when it is full. */
+static CCTagSymbol *cc_tag_table_slot(CCTagTable *table) {
+    CC_GROW(table->items, table->count, table->capacity, 4);
+
+    return table->items + table->count;
+}
+
+static CCTagSymbol *cc_tag_table_add(CCTagTable *table, const char *name) {
+    CCTagSymbol *tag;
+
+    tag = cc_tag_table_slot(table);
+    tag->name = cc_duplicate_string(name);
+    cc_string_index_insert(&table->index, tag->name, table->count);
+    table->count++;
+    return tag;
+}
+
+static const CCTagSymbol *cc_tag_table_find_const(const CCTagTable *table, const char *name) {
+    size_t position;
+
+    position = cc_string_index_find(&table->index, name);
+    if (position == CC_STRING_INDEX_NONE) {
+        return NULL;
+    }
+
+    return &table->items[position];
+}
+
+/* The caller writes through the result. */
+static CCTagSymbol *cc_tag_table_find(CCTagTable *table, const char *name) {
+    return (CCTagSymbol *)cc_tag_table_find_const(table, name);
+}
+
+static void cc_tag_table_free(CCTagTable *table) {
+    size_t index;
+
+    for (index = 0; index < table->count; index++) {
+        free(table->items[index].name);
+    }
+
+    cc_string_index_free(&table->index);
+    free(table->items);
+    memset(table, 0, sizeof(*table));
+}
+
+static void cc_free_scope(CCScope *scope) {
+    cc_symbol_table_free(&scope->symbols);
+    cc_tag_table_free(&scope->tags);
 }
 
 static void cc_pop_scope(CCSemaContext *context) {
@@ -566,26 +506,11 @@ static const CCSymbol *cc_lookup_symbol(const CCSemaContext *context, const char
     size_t scope_index;
 
     for (scope_index = context->scope_count; scope_index > 0; scope_index--) {
-        const CCScope *scope;
-        size_t symbol_index;
+        const CCSymbol *symbol;
 
-        scope = &context->scopes[scope_index - 1];
-        for (symbol_index = 0; symbol_index < scope->count; symbol_index++) {
-            if (strcmp(scope->symbols[symbol_index].name, name) == 0) {
-                return &scope->symbols[symbol_index];
-            }
-        }
-    }
-
-    return NULL;
-}
-
-static CCSymbol *cc_lookup_symbol_in_scope(CCScope *scope, const char *name) {
-    size_t index;
-
-    for (index = 0; index < scope->count; index++) {
-        if (strcmp(scope->symbols[index].name, name) == 0) {
-            return &scope->symbols[index];
+        symbol = cc_symbol_table_find_const(&context->scopes[scope_index - 1].symbols, name);
+        if (symbol != NULL) {
+            return symbol;
         }
     }
 
@@ -595,35 +520,12 @@ static CCSymbol *cc_lookup_symbol_in_scope(CCScope *scope, const char *name) {
 static const CCTagSymbol *cc_lookup_tag(const CCSemaContext *context, const char *name) {
     size_t scope_index;
 
-    if (name == NULL || name[0] == '\0') {
-        return NULL;
-    }
-
     for (scope_index = context->scope_count; scope_index > 0; scope_index--) {
-        const CCScope *scope;
-        size_t tag_index;
+        const CCTagSymbol *tag;
 
-        scope = &context->scopes[scope_index - 1];
-        for (tag_index = 0; tag_index < scope->tag_count; tag_index++) {
-            if (strcmp(scope->tags[tag_index].name, name) == 0) {
-                return &scope->tags[tag_index];
-            }
-        }
-    }
-
-    return NULL;
-}
-
-static CCTagSymbol *cc_lookup_tag_in_scope(CCScope *scope, const char *name) {
-    size_t index;
-
-    if (name == NULL || name[0] == '\0') {
-        return NULL;
-    }
-
-    for (index = 0; index < scope->tag_count; index++) {
-        if (strcmp(scope->tags[index].name, name) == 0) {
-            return &scope->tags[index];
+        tag = cc_tag_table_find_const(&context->scopes[scope_index - 1].tags, name);
+        if (tag != NULL) {
+            return tag;
         }
     }
 
@@ -638,42 +540,28 @@ static CCTagSymbol *cc_add_tag_to_current_scope(
 ) {
     CCScope *scope;
     CCTagSymbol *existing;
+    CCTagSymbol *tag;
 
     scope = cc_current_scope(context);
     if (scope == NULL || name == NULL || name[0] == '\0') {
         return NULL;
     }
 
-    existing = cc_lookup_tag_in_scope(scope, name);
+    existing = cc_tag_table_find(&scope->tags, name);
     if (existing != NULL) {
         existing->type = type;
         existing->span = span;
         return existing;
     }
 
-    if (scope->tag_count == scope->tag_capacity) {
-        cc_grow_tags(scope);
-    }
-
-    scope->tags[scope->tag_count].name = cc_duplicate_string(name);
-    scope->tags[scope->tag_count].type = type;
-    scope->tags[scope->tag_count].span = span;
-    scope->tag_count++;
-    return &scope->tags[scope->tag_count - 1];
-}
-
-static void cc_grow_owned_types(CCSemaContext *context) {
-    size_t new_capacity;
-
-    new_capacity = context->owned_type_capacity == 0 ? 8 : context->owned_type_capacity * 2;
-    context->owned_types = cc_reallocate_or_die(context->owned_types, new_capacity * sizeof(*context->owned_types));
-    context->owned_type_capacity = new_capacity;
+    tag = cc_tag_table_add(&scope->tags, name);
+    tag->type = type;
+    tag->span = span;
+    return tag;
 }
 
 static const CCSemaType *cc_take_owned_type(CCSemaContext *context, CCSemaType *type) {
-    if (context->owned_type_count == context->owned_type_capacity) {
-        cc_grow_owned_types(context);
-    }
+    CC_GROW(context->owned_types, context->owned_type_count, context->owned_type_capacity, 8);
 
     context->owned_types[context->owned_type_count++] = type;
     return type;
@@ -1014,6 +902,20 @@ static const CCSemaType *cc_arithmetic_result_type(const CCSemaType *left, const
     return &cc_int_type;
 }
 
+static void cc_count_argument_registers(const CCSemaType *const *types, size_t count, size_t *integer_count, size_t *float_count) {
+    size_t index;
+
+    *integer_count = 0;
+    *float_count = 0;
+    for (index = 0; index < count; index++) {
+        if (types[index] != NULL && cc_type_is_floating(types[index])) {
+            (*float_count)++;
+        } else {
+            (*integer_count)++;
+        }
+    }
+}
+
 static bool cc_types_assignable(const CCSemaType *target, const CCSemaType *value) {
     const CCSemaType *target_base;
     const CCSemaType *value_base;
@@ -1117,24 +1019,6 @@ static const CCAstNode *cc_find_specifier_list(const CCAstNode *node) {
     return NULL;
 }
 
-static bool cc_specifiers_contain_text(const CCAstNode *specifiers, const char *text) {
-    size_t index;
-
-    if (specifiers == NULL) {
-        return false;
-    }
-
-    for (index = 0; index < specifiers->child_count; index++) {
-        const CCAstNode *child;
-
-        child = specifiers->children[index];
-        if (child->text != NULL && strcmp(child->text, text) == 0) {
-            return true;
-        }
-    }
-
-    return false;
-}
 
 static const CCSemaType *cc_type_from_specifiers(CCSemaContext *context, const CCAstNode *specifiers);
 static const CCSemaType *cc_apply_declarator_type(
@@ -1170,7 +1054,7 @@ static const CCSemaType *cc_resolve_record_specifier(CCSemaContext *context, con
     bool is_union;
     bool has_definition;
     CCScope *scope;
-    CCTagSymbol *current_tag;
+    const CCTagSymbol *current_tag;
     const CCTagSymbol *existing_tag;
     const CCSemaType *record_type;
     CCSemaType *mutable_record_type;
@@ -1190,7 +1074,7 @@ static const CCSemaType *cc_resolve_record_specifier(CCSemaContext *context, con
     tag_name = tag_node != NULL ? tag_node->text : NULL;
     has_definition = cc_record_has_definition(specifier);
     scope = cc_current_scope(context);
-    current_tag = scope != NULL ? cc_lookup_tag_in_scope(scope, tag_name) : NULL;
+    current_tag = scope != NULL ? cc_tag_table_find_const(&scope->tags, tag_name) : NULL;
     existing_tag = current_tag == NULL && tag_name != NULL ? cc_lookup_tag(context, tag_name) : NULL;
 
     record_type = NULL;
@@ -1314,13 +1198,7 @@ static const CCSemaType *cc_resolve_record_specifier(CCSemaContext *context, con
                 continue;
             }
 
-            if (field_count == field_capacity) {
-                size_t new_capacity;
-
-                new_capacity = field_capacity == 0 ? 4 : field_capacity * 2;
-                fields = cc_reallocate_or_die(fields, new_capacity * sizeof(*fields));
-                field_capacity = new_capacity;
-            }
+            CC_GROW(fields, field_count, field_capacity, 4);
 
             field_offset = is_union ? 0 : cc_align_up(layout_size, field_alignment);
             if (is_union) {
@@ -1506,7 +1384,7 @@ static const CCSemaType *cc_apply_declarator_type(
         if (parameter_list->child_count == 1
             && parameter_list->children[0]->kind == CC_AST_PARAMETER
             && parameter_list->children[0]->text == NULL
-            && cc_specifiers_contain_text(cc_find_specifier_list(parameter_list->children[0]), "void")) {
+            && cc_ast_specifiers_contain_text(cc_find_specifier_list(parameter_list->children[0]), "void")) {
             parameter_count = 0;
         } else {
             for (index = 0; index < parameter_list->child_count; index++) {
@@ -1522,13 +1400,7 @@ static const CCSemaType *cc_apply_declarator_type(
                     break;
                 }
 
-                if (parameter_count == parameter_capacity) {
-                    size_t new_capacity;
-
-                    new_capacity = parameter_capacity == 0 ? 4 : parameter_capacity * 2;
-                    parameters = cc_reallocate_or_die(parameters, new_capacity * sizeof(*parameters));
-                    parameter_capacity = new_capacity;
-                }
+                CC_GROW(parameters, parameter_count, parameter_capacity, 4);
 
                 parameters[parameter_count++] = cc_type_from_parameter(context, child);
             }
@@ -1615,6 +1487,7 @@ static CCSymbol *cc_add_symbol_to_current_scope(
 ) {
     CCScope *scope;
     CCSymbol *existing;
+    CCSymbol *symbol;
 
     *was_added = false;
     scope = cc_current_scope(context);
@@ -1622,7 +1495,7 @@ static CCSymbol *cc_add_symbol_to_current_scope(
         return NULL;
     }
 
-    existing = cc_lookup_symbol_in_scope(scope, name);
+    existing = cc_symbol_table_find(&scope->symbols, name);
     if (existing != NULL) {
         if (existing->kind != kind) {
             cc_add_diagnostic(
@@ -1675,18 +1548,13 @@ static CCSymbol *cc_add_symbol_to_current_scope(
         return existing;
     }
 
-    if (scope->count == scope->capacity) {
-        cc_grow_symbols(scope);
-    }
-
-    scope->symbols[scope->count].name = cc_duplicate_string(name);
-    scope->symbols[scope->count].kind = kind;
-    scope->symbols[scope->count].type = type;
-    scope->symbols[scope->count].span = span;
-    scope->symbols[scope->count].defined = defined;
+    symbol = cc_symbol_table_add(&scope->symbols, name);
+    symbol->kind = kind;
+    symbol->type = type;
+    symbol->span = span;
+    symbol->defined = defined;
     *was_added = true;
-    scope->count++;
-    return &scope->symbols[scope->count - 1];
+    return symbol;
 }
 
 static CCSemaExpr cc_invalid_expr(void) {
@@ -1694,17 +1562,15 @@ static CCSemaExpr cc_invalid_expr(void) {
 
     expr.type = &cc_invalid_type;
     expr.is_lvalue = false;
-    expr.is_function_designator = false;
     expr.ok = false;
     return expr;
 }
 
-static CCSemaExpr cc_make_expr(const CCSemaType *type, bool is_lvalue, bool is_function_designator) {
+static CCSemaExpr cc_make_expr(const CCSemaType *type, bool is_lvalue) {
     CCSemaExpr expr;
 
     expr.type = type;
     expr.is_lvalue = is_lvalue;
-    expr.is_function_designator = is_function_designator;
     expr.ok = true;
     return expr;
 }
@@ -1856,7 +1722,7 @@ static CCSemaExpr cc_analyze_identifier(CCSemaContext *context, const CCAstNode 
         return cc_invalid_expr();
     }
 
-    return cc_make_expr(symbol->type, symbol->kind == CC_SYMBOL_OBJECT, symbol->kind == CC_SYMBOL_FUNCTION);
+    return cc_make_expr(symbol->type, symbol->kind == CC_SYMBOL_OBJECT);
 }
 
 static CCSemaExpr cc_analyze_unary_expression(CCSemaContext *context, const CCAstNode *node) {
@@ -1882,7 +1748,7 @@ static CCSemaExpr cc_analyze_unary_expression(CCSemaContext *context, const CCAs
             cc_add_diagnostic(context, node->span, "cannot take the address of a non-lvalue expression");
             return cc_invalid_expr();
         }
-        return cc_make_expr(cc_new_pointer_type(context, operand.type), false, false);
+        return cc_make_expr(cc_new_pointer_type(context, operand.type), false);
     }
 
     if (strcmp(operator_text, "star") == 0) {
@@ -1890,14 +1756,14 @@ static CCSemaExpr cc_analyze_unary_expression(CCSemaContext *context, const CCAs
             cc_add_diagnostic(context, node->span, "cannot dereference operand of type %s", cc_type_name(operand.type));
             return cc_invalid_expr();
         }
-        return cc_make_expr(operand.type->base, true, false);
+        return cc_make_expr(operand.type->base, true);
     }
 
     if (strcmp(operator_text, "bang") == 0) {
         if (!cc_type_is_scalar(operand.type)) {
             cc_add_diagnostic(context, node->span, "logical negation requires a scalar operand");
         }
-        return cc_make_expr(&cc_bool_type, false, false);
+        return cc_make_expr(&cc_bool_type, false);
     }
 
     if (strcmp(operator_text, "tilde") == 0) {
@@ -1905,7 +1771,7 @@ static CCSemaExpr cc_analyze_unary_expression(CCSemaContext *context, const CCAs
             cc_add_diagnostic(context, node->span, "bitwise negation requires an integer operand");
             return cc_invalid_expr();
         }
-        return cc_make_expr(operand.type, false, false);
+        return cc_make_expr(operand.type, false);
     }
 
     if (strcmp(operator_text, "plus") == 0 || strcmp(operator_text, "minus") == 0) {
@@ -1913,7 +1779,7 @@ static CCSemaExpr cc_analyze_unary_expression(CCSemaContext *context, const CCAs
             cc_add_diagnostic(context, node->span, "unary arithmetic requires a numeric operand");
             return cc_invalid_expr();
         }
-        return cc_make_expr(operand.type, false, false);
+        return cc_make_expr(operand.type, false);
     }
 
     if (strcmp(operator_text, "increment") == 0
@@ -1924,7 +1790,7 @@ static CCSemaExpr cc_analyze_unary_expression(CCSemaContext *context, const CCAs
             cc_add_diagnostic(context, node->span, "increment and decrement require a scalar lvalue");
             return cc_invalid_expr();
         }
-        return cc_make_expr(operand.type, false, false);
+        return cc_make_expr(operand.type, false);
     }
 
     if (strcmp(operator_text, "kw_sizeof") == 0 || strcmp(operator_text, "kw__Alignof") == 0) {
@@ -1953,10 +1819,10 @@ static CCSemaExpr cc_analyze_unary_expression(CCSemaContext *context, const CCAs
             return cc_invalid_expr();
         }
 
-        return cc_make_expr(&cc_long_type, false, false);
+        return cc_make_expr(&cc_long_type, false);
     }
 
-    return cc_make_expr(operand.type, false, false);
+    return cc_make_expr(operand.type, false);
 }
 
 static CCSemaExpr cc_analyze_call_expression(CCSemaContext *context, const CCAstNode *node) {
@@ -1986,10 +1852,15 @@ static CCSemaExpr cc_analyze_call_expression(CCSemaContext *context, const CCAst
 
     argument_count = 0;
     if (node->child_count > 1 && node->children[1]->kind == CC_AST_ARGUMENT_LIST) {
-        for (index = 0; index < node->children[1]->child_count; index++) {
+        const CCSemaType **argument_types;
+
+        argument_count = node->children[1]->child_count;
+        argument_types = cc_reallocate_or_die(NULL, argument_count * sizeof(*argument_types));
+        for (index = 0; index < argument_count; index++) {
             CCSemaExpr argument;
 
             argument = cc_analyze_expression(context, node->children[1]->children[index]);
+            argument_types[index] = argument.ok ? argument.type : NULL;
             if (index < function_type->parameter_count
                 && argument.ok
                 && !cc_types_assignable(function_type->parameters[index], argument.type)) {
@@ -2002,8 +1873,39 @@ static CCSemaExpr cc_analyze_call_expression(CCSemaContext *context, const CCAst
                     cc_type_name(argument.type)
                 );
             }
-            argument_count++;
+            /* The backend picks the register class from the parameter type
+             * when it has one, and from the argument otherwise. */
+            if (index < function_type->parameter_count) {
+                argument_types[index] = function_type->parameters[index];
+            }
         }
+
+        {
+            size_t integer_count;
+            size_t float_count;
+
+            cc_count_argument_registers(argument_types, argument_count, &integer_count, &float_count);
+            if (integer_count > CC_MAX_INTEGER_ARGUMENTS) {
+                cc_add_diagnostic(
+                    context,
+                    node->span,
+                    "call to '%s' passes %zu integer arguments; the x86-64 backend passes at most %d in registers",
+                    node->children[0]->text == NULL ? "<callee>" : node->children[0]->text,
+                    integer_count,
+                    CC_MAX_INTEGER_ARGUMENTS
+                );
+            } else if (float_count > CC_MAX_FLOAT_ARGUMENTS) {
+                cc_add_diagnostic(
+                    context,
+                    node->span,
+                    "call to '%s' passes %zu floating point arguments; the x86-64 backend passes at most %d in registers",
+                    node->children[0]->text == NULL ? "<callee>" : node->children[0]->text,
+                    float_count,
+                    CC_MAX_FLOAT_ARGUMENTS
+                );
+            }
+        }
+        free((void *)argument_types);
     }
 
     if (!function_type->variadic && argument_count != function_type->parameter_count) {
@@ -2026,7 +1928,7 @@ static CCSemaExpr cc_analyze_call_expression(CCSemaContext *context, const CCAst
         );
     }
 
-    return cc_make_expr(function_type->base, false, false);
+    return cc_make_expr(function_type->base, false);
 }
 
 static CCSemaExpr cc_analyze_binary_expression(CCSemaContext *context, const CCAstNode *node) {
@@ -2063,36 +1965,36 @@ static CCSemaExpr cc_analyze_binary_expression(CCSemaContext *context, const CCA
             return cc_invalid_expr();
         }
 
-        return cc_make_expr(left.type, false, false);
+        return cc_make_expr(left.type, false);
     }
 
     if (strcmp(operator_text, "&&") == 0 || strcmp(operator_text, "||") == 0) {
         if (!cc_type_is_scalar(left.type) || !cc_type_is_scalar(right.type)) {
             cc_add_diagnostic(context, node->span, "logical operators require scalar operands");
         }
-        return cc_make_expr(&cc_bool_type, false, false);
+        return cc_make_expr(&cc_bool_type, false);
     }
 
     if (cc_is_comparison_operator(operator_text)) {
         if (!cc_type_is_scalar(left.type) || !cc_type_is_scalar(right.type)) {
             cc_add_diagnostic(context, node->span, "comparison requires scalar operands");
         }
-        return cc_make_expr(&cc_bool_type, false, false);
+        return cc_make_expr(&cc_bool_type, false);
     }
 
     if (strcmp(operator_text, ",") == 0) {
-        return cc_make_expr(right.type, false, false);
+        return cc_make_expr(right.type, false);
     }
 
     if (strcmp(operator_text, "+") == 0 || strcmp(operator_text, "-") == 0) {
         if (cc_type_is_pointer(left.type) && cc_type_is_integer(right.type)) {
-            return cc_make_expr(left.type, false, false);
+            return cc_make_expr(left.type, false);
         }
         if (cc_type_is_integer(left.type) && cc_type_is_pointer(right.type) && strcmp(operator_text, "+") == 0) {
-            return cc_make_expr(right.type, false, false);
+            return cc_make_expr(right.type, false);
         }
         if (cc_type_is_numeric(left.type) && cc_type_is_numeric(right.type)) {
-            return cc_make_expr(cc_arithmetic_result_type(left.type, right.type), false, false);
+            return cc_make_expr(cc_arithmetic_result_type(left.type, right.type), false);
         }
 
         cc_add_diagnostic(context, node->span, "operator '%s' requires numeric operands or pointer arithmetic", operator_text);
@@ -2110,10 +2012,10 @@ static CCSemaExpr cc_analyze_binary_expression(CCSemaContext *context, const CCA
             return cc_invalid_expr();
         }
 
-        return cc_make_expr(cc_arithmetic_result_type(left.type, right.type), false, false);
+        return cc_make_expr(cc_arithmetic_result_type(left.type, right.type), false);
     }
 
-    return cc_make_expr(cc_arithmetic_result_type(left.type, right.type), false, false);
+    return cc_make_expr(cc_arithmetic_result_type(left.type, right.type), false);
 }
 
 static CCSemaExpr cc_analyze_expression(CCSemaContext *context, const CCAstNode *node) {
@@ -2127,7 +2029,7 @@ static CCSemaExpr cc_analyze_expression(CCSemaContext *context, const CCAstNode 
         case CC_AST_IDENTIFIER:
             return cc_analyze_identifier(context, node);
         case CC_AST_LITERAL:
-            return cc_make_expr(cc_literal_type(context, node->text), false, false);
+            return cc_make_expr(cc_literal_type(context, node->text), false);
         case CC_AST_UNARY_EXPRESSION:
             return cc_analyze_unary_expression(context, node);
         case CC_AST_BINARY_EXPRESSION:
@@ -2150,10 +2052,10 @@ static CCSemaExpr cc_analyze_expression(CCSemaContext *context, const CCAstNode 
             }
 
             if (cc_types_assignable(then_expr.type, else_expr.type)) {
-                return cc_make_expr(then_expr.type, false, false);
+                return cc_make_expr(then_expr.type, false);
             }
             if (cc_types_assignable(else_expr.type, then_expr.type)) {
-                return cc_make_expr(else_expr.type, false, false);
+                return cc_make_expr(else_expr.type, false);
             }
 
             cc_add_diagnostic(context, node->span, "conditional expression branches have incompatible types");
@@ -2176,7 +2078,7 @@ static CCSemaExpr cc_analyze_expression(CCSemaContext *context, const CCAstNode 
                 return cc_invalid_expr();
             }
 
-            return cc_make_expr(base.type->base, true, false);
+            return cc_make_expr(base.type->base, true);
         }
         case CC_AST_MEMBER_EXPRESSION:
             if (node->child_count < 2) {
@@ -2232,7 +2134,7 @@ static CCSemaExpr cc_analyze_expression(CCSemaContext *context, const CCAstNode 
                     return cc_invalid_expr();
                 }
 
-                return cc_make_expr(field->type, result_is_lvalue, false);
+                return cc_make_expr(field->type, result_is_lvalue);
             }
         case CC_AST_CAST_EXPRESSION:
             if (node->child_count < 2) {
@@ -2259,7 +2161,7 @@ static CCSemaExpr cc_analyze_expression(CCSemaContext *context, const CCAstNode 
                     return cc_invalid_expr();
                 }
             }
-            return cc_make_expr(cast_type, false, false);
+            return cc_make_expr(cast_type, false);
         case CC_AST_ARGUMENT_LIST:
             return cc_invalid_expr();
         default:
@@ -2517,20 +2419,6 @@ static bool cc_visit_statement(CCSemaContext *context, const CCAstNode *statemen
                         cc_type_name(value.type),
                         cc_type_name(context->current_return_type)
                     );
-                } else if (cc_types_assignable(context->current_return_type, value.type)) {
-                    if ((context->current_return_type->kind == CC_SEMA_TYPE_FLOAT || 
-                         context->current_return_type->kind == CC_SEMA_TYPE_DOUBLE) &&
-                        (value.type->kind == CC_SEMA_TYPE_INT || 
-                         value.type->kind == CC_SEMA_TYPE_LONG ||
-                         value.type->kind == CC_SEMA_TYPE_CHAR)) {
-                        cc_add_warning(
-                            context,
-                            statement->children[0]->span,
-                            "implicit conversion from %s to %s",
-                            cc_type_name(value.type),
-                            cc_type_name(context->current_return_type)
-                        );
-                    }
                 }
             }
             return true;
@@ -2567,7 +2455,7 @@ static void cc_visit_declaration(CCSemaContext *context, const CCAstNode *declar
 
     specifiers = cc_declaration_specifiers(declaration);
     base_type = cc_type_from_specifiers(context, specifiers);
-    is_typedef = cc_specifiers_contain_text(specifiers, "typedef");
+    is_typedef = cc_ast_specifiers_contain_text(specifiers, "typedef");
 
     for (index = 1; index < declaration->child_count; index++) {
         const CCAstNode *init_declarator;
@@ -2688,6 +2576,37 @@ static void cc_visit_function_definition(CCSemaContext *context, const CCAstNode
         return;
     }
 
+    {
+        size_t integer_count;
+        size_t float_count;
+
+        cc_count_argument_registers(
+            function_type->parameters,
+            function_type->parameter_count,
+            &integer_count,
+            &float_count
+        );
+        if (integer_count > CC_MAX_INTEGER_ARGUMENTS) {
+            cc_add_diagnostic(
+                context,
+                declarator != NULL ? declarator->span : function->span,
+                "function '%s' has %zu integer parameters; the x86-64 backend passes at most %d in registers",
+                function->text == NULL ? "<anonymous>" : function->text,
+                integer_count,
+                CC_MAX_INTEGER_ARGUMENTS
+            );
+        } else if (float_count > CC_MAX_FLOAT_ARGUMENTS) {
+            cc_add_diagnostic(
+                context,
+                declarator != NULL ? declarator->span : function->span,
+                "function '%s' has %zu floating point parameters; the x86-64 backend passes at most %d in registers",
+                function->text == NULL ? "<anonymous>" : function->text,
+                float_count,
+                CC_MAX_FLOAT_ARGUMENTS
+            );
+        }
+    }
+
     cc_add_symbol_to_current_scope(
         context,
         function->text,
@@ -2752,18 +2671,13 @@ static void cc_visit_function_definition(CCSemaContext *context, const CCAstNode
     context->current_function_name = saved_function_name;
 }
 
-void cc_sema_check_translation_unit(
-    const CCParseResult *parse_result,
-    const CCSemaOptions *options,
-    CCSemaResult *result
-) {
+void cc_sema_check_translation_unit(const CCParseResult *parse_result, CCSemaResult *result) {
     CCSemaContext context;
     size_t index;
 
     memset(&context, 0, sizeof(context));
     memset(result, 0, sizeof(*result));
     context.parse_result = parse_result;
-    context.options = options;
     context.current_return_type = &cc_void_type;
     cc_push_scope(&context);
 
