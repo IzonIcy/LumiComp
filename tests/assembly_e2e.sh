@@ -129,6 +129,9 @@ run_diagnostic_case mixed_declarator tests/array_mixed_declarator.c "mix pointer
 # A local array larger than the frame is a diagnostic, not an overflowing
 # frame size.
 run_diagnostic_case array_too_large tests/array_too_large.c "over the 2048 byte frame limit"
+# The product of the dimensions does not fit in a size_t, so the type is
+# rejected instead of wrapping into a small allocation.
+run_diagnostic_case array_size_overflow tests/array_size_overflow.c "array type is too large"
 run_diagnostic_case array_too_many_dims tests/array_too_many_dims.c "more than 4 dimensions"
 run_diagnostic_case array_typedef tests/array_typedef.c "typedefs of array types"
 

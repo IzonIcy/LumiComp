@@ -687,6 +687,30 @@ static size_t cc_asm_scalar_size(CCAsmScalar scalar) {
     }
 }
 
+/* True when the product of the dimensions cannot be represented. */
+static bool cc_asm_type_size_overflowed(CCAsmType type) {
+    size_t total;
+    size_t index;
+
+    if (type.pointer_depth > 0) {
+        return false;
+    }
+
+    total = cc_asm_scalar_size(type.scalar);
+    if (total == 0) {
+        return false;
+    }
+
+    for (index = 0; index < type.array_dim_count; index++) {
+        if (total > SIZE_MAX / type.array_dims[index]) {
+            return true;
+        }
+        total *= type.array_dims[index];
+    }
+
+    return false;
+}
+
 static bool cc_asm_type_is_array(CCAsmType type) {
     return type.pointer_depth == 0 && type.array_dim_count > 0;
 }
@@ -1275,6 +1299,9 @@ static CCAsmType cc_asm_type_from_text(CCAsmContext *context, const char *text) 
             }
         }
         free(copy);
+        if (cc_asm_type_size_overflowed(resolved_type)) {
+            cc_asm_error(context, "array type is too large ('%s')", text);
+        }
         return resolved_type;
     }
 
@@ -1291,6 +1318,9 @@ static CCAsmType cc_asm_type_from_text(CCAsmContext *context, const char *text) 
         type = cc_asm_type_make(scalar, pointer_depth);
         memcpy(type.array_dims, parsed_dims, parsed_dim_count * sizeof(parsed_dims[0]));
         type.array_dim_count = parsed_dim_count;
+        if (cc_asm_type_size_overflowed(type)) {
+            cc_asm_error(context, "array type is too large ('%s')", text);
+        }
         return type;
     }
 }
