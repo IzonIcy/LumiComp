@@ -1,5 +1,6 @@
 #include "ccompiler/codegen.h"
 #include "ccompiler/sema.h"
+#include "ccompiler/string_index.h"
 #include "ccompiler/util.h"
 
 #include <stdarg.h>
@@ -26,12 +27,24 @@ typedef struct {
 } CCTypedefBinding;
 
 typedef struct {
-    CCNameBinding *bindings;
+    CCNameBinding *items;
     size_t count;
     size_t capacity;
-    CCTypedefBinding *typedefs;
-    size_t typedef_count;
-    size_t typedef_capacity;
+    CCStringIndex index;
+} CCNameTable;
+
+typedef struct {
+    CCTypedefBinding *items;
+    size_t count;
+    size_t capacity;
+    CCStringIndex index;
+} CCTypedefTable;
+
+/* Owns one scope's local names and typedefs with an index over each, so a
+ * binding cannot be added without being findable. Zeroed storage is empty. */
+typedef struct {
+    CCNameTable bindings;
+    CCTypedefTable typedefs;
 } CCNameScope;
 
 typedef struct {
@@ -143,9 +156,94 @@ static void cc_push_name_scope(CCCodegenContext *context) {
     context->name_scope_count++;
 }
 
+/* Returns the slot the next binding occupies, growing the array when it is
+ * full. */
+static CCNameBinding *cc_name_table_slot(CCNameTable *table) {
+    CC_GROW(table->items, table->count, table->capacity, 8);
+
+    return table->items + table->count;
+}
+
+static CCNameBinding *cc_name_table_add(CCNameTable *table, const char *source_name, const char *emitted_name) {
+    CCNameBinding *binding;
+
+    binding = cc_name_table_slot(table);
+    binding->source_name = cc_duplicate_string(source_name);
+    binding->emitted_name = cc_duplicate_string(emitted_name);
+    cc_string_index_insert(&table->index, binding->source_name, table->count);
+    table->count++;
+    return binding;
+}
+
+static const CCNameBinding *cc_name_table_find_const(const CCNameTable *table, const char *source_name) {
+    size_t position;
+
+    position = cc_string_index_find(&table->index, source_name);
+    if (position == CC_STRING_INDEX_NONE) {
+        return NULL;
+    }
+
+    return &table->items[position];
+}
+
+static void cc_name_table_free(CCNameTable *table) {
+    size_t index;
+
+    for (index = 0; index < table->count; index++) {
+        free(table->items[index].source_name);
+        free(table->items[index].emitted_name);
+    }
+
+    cc_string_index_free(&table->index);
+    free(table->items);
+    memset(table, 0, sizeof(*table));
+}
+
+/* Returns the slot the next typedef binding occupies, growing the array when
+ * it is full. */
+static CCTypedefBinding *cc_typedef_table_slot(CCTypedefTable *table) {
+    CC_GROW(table->items, table->count, table->capacity, 8);
+
+    return table->items + table->count;
+}
+
+static CCTypedefBinding *cc_typedef_table_add(CCTypedefTable *table, const char *name, const char *spelled) {
+    CCTypedefBinding *binding;
+
+    binding = cc_typedef_table_slot(table);
+    binding->name = cc_duplicate_string(name);
+    binding->spelled = cc_duplicate_string(spelled);
+    cc_string_index_insert(&table->index, binding->name, table->count);
+    table->count++;
+    return binding;
+}
+
+static const CCTypedefBinding *cc_typedef_table_find_const(const CCTypedefTable *table, const char *name) {
+    size_t position;
+
+    position = cc_string_index_find(&table->index, name);
+    if (position == CC_STRING_INDEX_NONE) {
+        return NULL;
+    }
+
+    return &table->items[position];
+}
+
+static void cc_typedef_table_free(CCTypedefTable *table) {
+    size_t index;
+
+    for (index = 0; index < table->count; index++) {
+        free(table->items[index].name);
+        free(table->items[index].spelled);
+    }
+
+    cc_string_index_free(&table->index);
+    free(table->items);
+    memset(table, 0, sizeof(*table));
+}
+
 static void cc_pop_name_scope(CCCodegenContext *context) {
     CCNameScope *scope;
-    size_t index;
 
     if (context->name_scope_count == 0) {
         return;
@@ -153,19 +251,8 @@ static void cc_pop_name_scope(CCCodegenContext *context) {
 
     context->name_scope_count--;
     scope = &context->name_scopes[context->name_scope_count];
-
-    for (index = 0; index < scope->count; index++) {
-        free(scope->bindings[index].source_name);
-        free(scope->bindings[index].emitted_name);
-    }
-    for (index = 0; index < scope->typedef_count; index++) {
-        free(scope->typedefs[index].name);
-        free(scope->typedefs[index].spelled);
-    }
-
-    free(scope->bindings);
-    free(scope->typedefs);
-    memset(scope, 0, sizeof(*scope));
+    cc_name_table_free(&scope->bindings);
+    cc_typedef_table_free(&scope->typedefs);
 }
 
 static CCNameScope *cc_current_name_scope(CCCodegenContext *context) {
@@ -184,14 +271,11 @@ static const char *cc_lookup_emitted_name(const CCCodegenContext *context, const
     }
 
     for (scope_index = context->name_scope_count; scope_index > 0; scope_index--) {
-        const CCNameScope *scope;
-        size_t binding_index;
+        const CCNameBinding *binding;
 
-        scope = &context->name_scopes[scope_index - 1];
-        for (binding_index = 0; binding_index < scope->count; binding_index++) {
-            if (strcmp(scope->bindings[binding_index].source_name, source_name) == 0) {
-                return scope->bindings[binding_index].emitted_name;
-            }
+        binding = cc_name_table_find_const(&context->name_scopes[scope_index - 1].bindings, source_name);
+        if (binding != NULL) {
+            return binding->emitted_name;
         }
     }
 
@@ -219,11 +303,7 @@ static char *cc_bind_local_name(CCCodegenContext *context, const char *source_na
         emitted_name = cc_format_string("%s.%zu", source_name, context->unique_name_counter++);
     }
 
-    CC_GROW(scope->bindings, scope->count, scope->capacity, 8);
-
-    scope->bindings[scope->count].source_name = cc_duplicate_string(source_name);
-    scope->bindings[scope->count].emitted_name = cc_duplicate_string(emitted_name);
-    scope->count++;
+    cc_name_table_add(&scope->bindings, source_name, emitted_name);
     return emitted_name;
 }
 
@@ -238,18 +318,16 @@ static const char *cc_lookup_typedef_spelling(const CCCodegenContext *context, c
 
     for (scope_index = context->name_scope_count; scope_index > 0; scope_index--) {
         const CCNameScope *scope;
-        size_t index;
+        const CCTypedefBinding *binding;
 
         scope = &context->name_scopes[scope_index - 1];
-        for (index = 0; index < scope->count; index++) {
-            if (strcmp(scope->bindings[index].source_name, name) == 0) {
-                return NULL;
-            }
+        if (cc_name_table_find_const(&scope->bindings, name) != NULL) {
+            return NULL;
         }
-        for (index = 0; index < scope->typedef_count; index++) {
-            if (strcmp(scope->typedefs[index].name, name) == 0) {
-                return scope->typedefs[index].spelled;
-            }
+
+        binding = cc_typedef_table_find_const(&scope->typedefs, name);
+        if (binding != NULL) {
+            return binding->spelled;
         }
     }
 
@@ -268,11 +346,7 @@ static void cc_bind_typedef_name(CCCodegenContext *context, const char *name, co
         return;
     }
 
-    CC_GROW(scope->typedefs, scope->typedef_count, scope->typedef_capacity, 8);
-
-    scope->typedefs[scope->typedef_count].name = cc_duplicate_string(name);
-    scope->typedefs[scope->typedef_count].spelled = cc_duplicate_string(spelled);
-    scope->typedef_count++;
+    cc_typedef_table_add(&scope->typedefs, name, spelled);
 }
 
 /* Replaces every typedef name in a spelled type with the type it stands for. */

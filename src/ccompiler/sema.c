@@ -1,4 +1,5 @@
 #include "ccompiler/sema.h"
+#include "ccompiler/string_index.h"
 #include "ccompiler/util.h"
 
 #include <stdarg.h>
@@ -75,13 +76,25 @@ typedef struct {
     CCSpan span;
 } CCTagSymbol;
 
+/* Owns a scope's elements and the index over their names, so an element
+ * cannot be added without being findable. Zeroed storage is empty. */
 typedef struct {
-    CCSymbol *symbols;
+    CCSymbol *items;
     size_t count;
     size_t capacity;
-    CCTagSymbol *tags;
-    size_t tag_count;
-    size_t tag_capacity;
+    CCStringIndex index;
+} CCSymbolTable;
+
+typedef struct {
+    CCTagSymbol *items;
+    size_t count;
+    size_t capacity;
+    CCStringIndex index;
+} CCTagTable;
+
+typedef struct {
+    CCSymbolTable symbols;
+    CCTagTable tags;
 } CCScope;
 
 typedef struct {
@@ -376,24 +389,100 @@ static void cc_push_scope(CCSemaContext *context) {
     context->scope_count++;
 }
 
-static void cc_free_scope(CCScope *scope) {
+/* Returns the slot the next symbol occupies, growing the array when it is
+ * full. */
+static CCSymbol *cc_symbol_table_slot(CCSymbolTable *table) {
+    CC_GROW(table->items, table->count, table->capacity, 8);
+
+    return table->items + table->count;
+}
+
+static CCSymbol *cc_symbol_table_add(CCSymbolTable *table, const char *name) {
+    CCSymbol *symbol;
+
+    symbol = cc_symbol_table_slot(table);
+    symbol->name = cc_duplicate_string(name);
+    cc_string_index_insert(&table->index, symbol->name, table->count);
+    table->count++;
+    return symbol;
+}
+
+static const CCSymbol *cc_symbol_table_find_const(const CCSymbolTable *table, const char *name) {
+    size_t position;
+
+    position = cc_string_index_find(&table->index, name);
+    if (position == CC_STRING_INDEX_NONE) {
+        return NULL;
+    }
+
+    return &table->items[position];
+}
+
+/* The caller writes through the result. */
+static CCSymbol *cc_symbol_table_find(CCSymbolTable *table, const char *name) {
+    return (CCSymbol *)cc_symbol_table_find_const(table, name);
+}
+
+static void cc_symbol_table_free(CCSymbolTable *table) {
     size_t index;
 
-    for (index = 0; index < scope->count; index++) {
-        free(scope->symbols[index].name);
-    }
-    for (index = 0; index < scope->tag_count; index++) {
-        free(scope->tags[index].name);
+    for (index = 0; index < table->count; index++) {
+        free(table->items[index].name);
     }
 
-    free(scope->symbols);
-    free(scope->tags);
-    scope->symbols = NULL;
-    scope->count = 0;
-    scope->capacity = 0;
-    scope->tags = NULL;
-    scope->tag_count = 0;
-    scope->tag_capacity = 0;
+    cc_string_index_free(&table->index);
+    free(table->items);
+    memset(table, 0, sizeof(*table));
+}
+
+/* Returns the slot the next tag occupies, growing the array when it is full. */
+static CCTagSymbol *cc_tag_table_slot(CCTagTable *table) {
+    CC_GROW(table->items, table->count, table->capacity, 4);
+
+    return table->items + table->count;
+}
+
+static CCTagSymbol *cc_tag_table_add(CCTagTable *table, const char *name) {
+    CCTagSymbol *tag;
+
+    tag = cc_tag_table_slot(table);
+    tag->name = cc_duplicate_string(name);
+    cc_string_index_insert(&table->index, tag->name, table->count);
+    table->count++;
+    return tag;
+}
+
+static const CCTagSymbol *cc_tag_table_find_const(const CCTagTable *table, const char *name) {
+    size_t position;
+
+    position = cc_string_index_find(&table->index, name);
+    if (position == CC_STRING_INDEX_NONE) {
+        return NULL;
+    }
+
+    return &table->items[position];
+}
+
+/* The caller writes through the result. */
+static CCTagSymbol *cc_tag_table_find(CCTagTable *table, const char *name) {
+    return (CCTagSymbol *)cc_tag_table_find_const(table, name);
+}
+
+static void cc_tag_table_free(CCTagTable *table) {
+    size_t index;
+
+    for (index = 0; index < table->count; index++) {
+        free(table->items[index].name);
+    }
+
+    cc_string_index_free(&table->index);
+    free(table->items);
+    memset(table, 0, sizeof(*table));
+}
+
+static void cc_free_scope(CCScope *scope) {
+    cc_symbol_table_free(&scope->symbols);
+    cc_tag_table_free(&scope->tags);
 }
 
 static void cc_pop_scope(CCSemaContext *context) {
@@ -417,26 +506,11 @@ static const CCSymbol *cc_lookup_symbol(const CCSemaContext *context, const char
     size_t scope_index;
 
     for (scope_index = context->scope_count; scope_index > 0; scope_index--) {
-        const CCScope *scope;
-        size_t symbol_index;
+        const CCSymbol *symbol;
 
-        scope = &context->scopes[scope_index - 1];
-        for (symbol_index = 0; symbol_index < scope->count; symbol_index++) {
-            if (strcmp(scope->symbols[symbol_index].name, name) == 0) {
-                return &scope->symbols[symbol_index];
-            }
-        }
-    }
-
-    return NULL;
-}
-
-static CCSymbol *cc_lookup_symbol_in_scope(CCScope *scope, const char *name) {
-    size_t index;
-
-    for (index = 0; index < scope->count; index++) {
-        if (strcmp(scope->symbols[index].name, name) == 0) {
-            return &scope->symbols[index];
+        symbol = cc_symbol_table_find_const(&context->scopes[scope_index - 1].symbols, name);
+        if (symbol != NULL) {
+            return symbol;
         }
     }
 
@@ -446,35 +520,12 @@ static CCSymbol *cc_lookup_symbol_in_scope(CCScope *scope, const char *name) {
 static const CCTagSymbol *cc_lookup_tag(const CCSemaContext *context, const char *name) {
     size_t scope_index;
 
-    if (name == NULL || name[0] == '\0') {
-        return NULL;
-    }
-
     for (scope_index = context->scope_count; scope_index > 0; scope_index--) {
-        const CCScope *scope;
-        size_t tag_index;
+        const CCTagSymbol *tag;
 
-        scope = &context->scopes[scope_index - 1];
-        for (tag_index = 0; tag_index < scope->tag_count; tag_index++) {
-            if (strcmp(scope->tags[tag_index].name, name) == 0) {
-                return &scope->tags[tag_index];
-            }
-        }
-    }
-
-    return NULL;
-}
-
-static CCTagSymbol *cc_lookup_tag_in_scope(CCScope *scope, const char *name) {
-    size_t index;
-
-    if (name == NULL || name[0] == '\0') {
-        return NULL;
-    }
-
-    for (index = 0; index < scope->tag_count; index++) {
-        if (strcmp(scope->tags[index].name, name) == 0) {
-            return &scope->tags[index];
+        tag = cc_tag_table_find_const(&context->scopes[scope_index - 1].tags, name);
+        if (tag != NULL) {
+            return tag;
         }
     }
 
@@ -489,26 +540,24 @@ static CCTagSymbol *cc_add_tag_to_current_scope(
 ) {
     CCScope *scope;
     CCTagSymbol *existing;
+    CCTagSymbol *tag;
 
     scope = cc_current_scope(context);
     if (scope == NULL || name == NULL || name[0] == '\0') {
         return NULL;
     }
 
-    existing = cc_lookup_tag_in_scope(scope, name);
+    existing = cc_tag_table_find(&scope->tags, name);
     if (existing != NULL) {
         existing->type = type;
         existing->span = span;
         return existing;
     }
 
-    CC_GROW(scope->tags, scope->tag_count, scope->tag_capacity, 4);
-
-    scope->tags[scope->tag_count].name = cc_duplicate_string(name);
-    scope->tags[scope->tag_count].type = type;
-    scope->tags[scope->tag_count].span = span;
-    scope->tag_count++;
-    return &scope->tags[scope->tag_count - 1];
+    tag = cc_tag_table_add(&scope->tags, name);
+    tag->type = type;
+    tag->span = span;
+    return tag;
 }
 
 static const CCSemaType *cc_take_owned_type(CCSemaContext *context, CCSemaType *type) {
@@ -1005,7 +1054,7 @@ static const CCSemaType *cc_resolve_record_specifier(CCSemaContext *context, con
     bool is_union;
     bool has_definition;
     CCScope *scope;
-    CCTagSymbol *current_tag;
+    const CCTagSymbol *current_tag;
     const CCTagSymbol *existing_tag;
     const CCSemaType *record_type;
     CCSemaType *mutable_record_type;
@@ -1025,7 +1074,7 @@ static const CCSemaType *cc_resolve_record_specifier(CCSemaContext *context, con
     tag_name = tag_node != NULL ? tag_node->text : NULL;
     has_definition = cc_record_has_definition(specifier);
     scope = cc_current_scope(context);
-    current_tag = scope != NULL ? cc_lookup_tag_in_scope(scope, tag_name) : NULL;
+    current_tag = scope != NULL ? cc_tag_table_find_const(&scope->tags, tag_name) : NULL;
     existing_tag = current_tag == NULL && tag_name != NULL ? cc_lookup_tag(context, tag_name) : NULL;
 
     record_type = NULL;
@@ -1438,6 +1487,7 @@ static CCSymbol *cc_add_symbol_to_current_scope(
 ) {
     CCScope *scope;
     CCSymbol *existing;
+    CCSymbol *symbol;
 
     *was_added = false;
     scope = cc_current_scope(context);
@@ -1445,7 +1495,7 @@ static CCSymbol *cc_add_symbol_to_current_scope(
         return NULL;
     }
 
-    existing = cc_lookup_symbol_in_scope(scope, name);
+    existing = cc_symbol_table_find(&scope->symbols, name);
     if (existing != NULL) {
         if (existing->kind != kind) {
             cc_add_diagnostic(
@@ -1498,16 +1548,13 @@ static CCSymbol *cc_add_symbol_to_current_scope(
         return existing;
     }
 
-    CC_GROW(scope->symbols, scope->count, scope->capacity, 8);
-
-    scope->symbols[scope->count].name = cc_duplicate_string(name);
-    scope->symbols[scope->count].kind = kind;
-    scope->symbols[scope->count].type = type;
-    scope->symbols[scope->count].span = span;
-    scope->symbols[scope->count].defined = defined;
+    symbol = cc_symbol_table_add(&scope->symbols, name);
+    symbol->kind = kind;
+    symbol->type = type;
+    symbol->span = span;
+    symbol->defined = defined;
     *was_added = true;
-    scope->count++;
-    return &scope->symbols[scope->count - 1];
+    return symbol;
 }
 
 static CCSemaExpr cc_invalid_expr(void) {
