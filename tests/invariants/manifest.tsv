@@ -1,0 +1,32 @@
+# The invariant cases and what each compiler must produce for them.
+#
+# One row per program in tests/invariants/. Fields, tab separated:
+#
+#   name         the case, minus the .c extension
+#   invariant    the numbered invariant in docs/invariants.md it demonstrates
+#   lumicomp_*   exit status and stdout LumiComp must produce for it
+#   clang_*      the same for clang
+#   severity     high, medium, or low, or - for a case that holds
+#
+# A LumiComp stdout cell that begins with REFUSE: is a case the backend cannot
+# compile and must reject with a located diagnostic containing the text after
+# the prefix; clang must still accept the program. Those rows run under
+# `make invariants-refuse`. Every other row must have identical compiler
+# columns and runs under `make test`. A row that is neither is a stale
+# expectation and fails in either mode.
+#
+# \n in a stdout cell is a newline and is the only escape. An empty cell means
+# the compiler and the program print nothing.
+# name	invariant	lumicomp_exit	lumicomp_stdout	clang_exit	clang_stdout	severity
+pointer_arith_scaling	1	0		0		high
+pointer_subscript_scaling	1	0		0		-
+argument_count_truncation	2	1	REFUSE:at most 8 in registers	0		high
+argument_register_clobber	2	0		0		medium
+integer_parameter_limit	3	1	REFUSE:at most 6 in registers	0		high
+const_fold_unsigned	4	0		0		medium
+const_fold_narrowing	4	0		0		medium
+nan_comparison	5	0		0		medium
+bool_store_canonicalizes	6	0		0		low
+block_scope_typedef	7	0		0		medium
+stack_alignment	9	0	value=1.500000\n	0	value=1.500000\n	-
+global_store_frame	11	0		0		high

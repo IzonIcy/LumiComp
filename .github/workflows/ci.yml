@@ -22,6 +22,9 @@ jobs:
       - name: Run tests
         run: make clean && make test CC=${{ matrix.cc }}
 
+      - name: Run exhaustive property sweeps
+        run: make test-extended CC=${{ matrix.cc }}
+
   analyze:
     runs-on: ubuntu-latest
 

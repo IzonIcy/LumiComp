@@ -14,7 +14,7 @@ FUZZ_PARSE_LIBFUZZER_TARGET := build/bin/fuzz-parse-libfuzzer
 # main.c provides the driver's main(); the fuzz builds bring their own.
 FUZZ_SOURCES := $(filter-out src/ccompiler/main.c,$(SOURCES))
 
-.PHONY: all clean test analyze verify sanitizers fuzz fuzz-libfuzzer fuzz-parse fuzz-parse-libfuzzer
+.PHONY: all clean test test-extended invariants-refuse analyze verify sanitizers fuzz fuzz-libfuzzer fuzz-parse fuzz-parse-libfuzzer
 
 all: $(TARGET)
 
@@ -51,6 +51,7 @@ $(FUZZ_PARSE_LIBFUZZER_TARGET): $(FUZZ_SOURCES) fuzz/parser_fuzz.c
 		$(FUZZ_SOURCES) fuzz/parser_fuzz.c -o $@
 
 test: $(TARGET)
+	sh tests/string_index_smoke.sh
 	sh tests/data_driven_smoke.sh
 	sh tests/lexer_smoke.sh
 	sh tests/parser_smoke.sh
@@ -63,6 +64,24 @@ test: $(TARGET)
 	sh tests/float_diff.sh
 	sh tests/regression_diff.sh
 	sh tests/clang_diff.sh
+	sh tests/const_fold_limits.sh quick
+	sh tests/nesting_limits.sh quick
+	sh tests/array_shape_limits.sh quick
+	sh tests/program_diff_gen.sh tests/gen/float_programs.awk 3
+	sh tests/program_diff_gen.sh tests/gen/wide_programs.awk 2
+	sh tests/invariants_diff.sh agree
+
+# The full sweeps and generator batches. `make test` covers the boundary of each
+# sweep on every commit; this walks each range and is what CI runs.
+test-extended: $(TARGET)
+	sh tests/const_fold_limits.sh full
+	sh tests/nesting_limits.sh full
+	sh tests/array_shape_limits.sh full
+	sh tests/program_diff_gen.sh tests/gen/float_programs.awk 10
+	sh tests/program_diff_gen.sh tests/gen/wide_programs.awk 8
+
+invariants-refuse: $(TARGET)
+	sh tests/invariants_diff.sh refuse
 
 analyze:
 	$(ANALYZER) --analyze $(CPPFLAGS) $(CFLAGS) src/ccompiler/*.c
@@ -75,7 +94,7 @@ fuzz-parse: $(FUZZ_PARSE_TARGET)
 
 fuzz-parse-libfuzzer: $(FUZZ_PARSE_LIBFUZZER_TARGET)
 
-verify: test analyze
+verify: test invariants-refuse analyze
 
 sanitizers:
 	$(MAKE) clean
