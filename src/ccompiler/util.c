@@ -4,13 +4,30 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+
+bool cc_is_regular_file(const char *path) {
+    struct stat status;
+
+    return stat(path, &status) == 0 && S_ISREG(status.st_mode);
+}
 
 CCFileStatus cc_read_file(const char *path, CCLoadedFile *file) {
     FILE *stream;
+    struct stat status;
     long file_length;
     size_t bytes_read;
 
     memset(file, 0, sizeof(*file));
+
+    /* A directory opens fine, and fseek/ftell then report a length for it that
+     * on Linux reaches LONG_MAX, so the allocation below asks for 2^63 bytes.
+     * Refuse anything that is not a regular file before opening it, which also
+     * keeps a FIFO from blocking the open. A missing path falls through so
+     * fopen can report why. */
+    if (stat(path, &status) == 0 && !S_ISREG(status.st_mode)) {
+        return CC_FILE_NOT_REGULAR;
+    }
 
     stream = fopen(path, "rb");
     if (stream == NULL) {

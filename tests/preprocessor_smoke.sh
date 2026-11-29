@@ -88,3 +88,17 @@ expect_output_contains "int value3 = 41;"
 
 expect_failure "$TMP_DIR/preprocess_missing_include.c"
 expect_output_contains "unable to open include 'missing.h'"
+
+cat > "$TMP_DIR/preprocess_directory_include.c" <<'EOF'
+#include "."
+int value = 0;
+EOF
+
+expect_failure "$TMP_DIR/preprocess_directory_include.c"
+expect_output_contains "include '.' is not a regular file"
+
+if "$BINARY" preprocess "$TMP_DIR" >"$LAST_OUTPUT" 2>&1; then
+    echo "expected preprocess failure when the input path is a directory" >&2
+    exit 1
+fi
+expect_output_contains "unable to open source file"

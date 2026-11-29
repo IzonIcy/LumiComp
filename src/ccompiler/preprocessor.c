@@ -938,6 +938,17 @@ static void cc_process_directive(
                     "unable to open include '%s'",
                     include_name
                 );
+            } else if (!cc_is_regular_file(resolved_path)) {
+                cc_add_diagnostic(
+                    preprocessor,
+                    path,
+                    line_offset,
+                    line_number,
+                    1,
+                    1,
+                    "include '%s' is not a regular file",
+                    include_name
+                );
             } else {
                 cc_preprocess_path(preprocessor, resolved_path, output);
             }
