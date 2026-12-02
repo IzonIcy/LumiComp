@@ -92,7 +92,7 @@ jobs:
       # this the reproducer dies with the runner and the failure is only a log.
       - name: Upload any crash reproducer
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: fuzz-crash
           path: |
