@@ -340,7 +340,8 @@ other changed which lines the case printed.
 **Statement.** For an object type with at most four dimensions, each at least
 1, whose element type has a nonzero size, if `cc_asm_type_size_overflowed`
 returns false then `cc_asm_type_size` returns the exact byte count without
-wrapping.
+wrapping, and if it returns true then the exact byte count does not fit in
+`size_t`.
 
 **Sites.** `cc_asm_type_size_overflowed` checks each prefix against
 `SIZE_MAX / dim` before multiplying. `cc_asm_type_size` multiplies unchecked but
@@ -369,7 +370,14 @@ $ sh tests/invariants/cbmc/extract_type_slice.sh
 $ cc -std=c11 -Itests/invariants/cbmc tests/invariants/cbmc/array_size_exhaustive.c -o /tmp/ase
 $ /tmp/ase
 array size arithmetic agrees with the exact product in 184549376 cases
+boundary sweep accepts 582853 cases and rejects 850678 without a false verdict
 ```
+
+The second sweep draws each dimension from a set that includes 1, powers of two,
+and values at and near `SIZE_MAX`, so the overflow check decides both ways. It
+checks both directions: an accepted type returns the exact product, and a
+rejected one has an exact product that does not fit in `size_t`. The first
+sweep never reaches the boundary, because `64^4` is far below `SIZE_MAX`.
 
 **No unbounded proof.** `tests/invariants/cbmc/array_size_bounds.c` is the
 CBMC harness for the same property over arbitrary 64-bit dimensions, with the
@@ -387,8 +395,10 @@ current harness already avoids the loop) or an inductive argument written out by
 hand. What the target machine produced is recorded here rather than a verdict.
 
 The exhaustive check covers a bounded domain, not all of `size_t`, so it shows
-the arithmetic is sound for the shapes exercised and leaves the arbitrary-width
-case to the argument above. It says nothing about whether the front end can
+the arithmetic is sound and complete for the shapes exercised and leaves the
+arbitrary-width case to the argument above. The boundary sweep reaches the
+values where the check flips, but it is still a finite set of dimensions rather
+than every `size_t`. It says nothing about whether the front end can
 build a type that breaks the preconditions. The front-end dimension arithmetic
 (`cc_collect_declarator_shape` in `codegen.c`) walks digits into a `size_t`
 without a check of its own; `tests/array_size_overflow.c` and the check in
