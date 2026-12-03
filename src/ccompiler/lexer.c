@@ -300,7 +300,7 @@ static CCTokenKind cc_lookup_keyword(const char *text, size_t length) {
         const CCKeywordEntry *entry;
 
         entry = &cc_keyword_table[index];
-        if (entry->length == length && memcmp(entry->text, text, length) == 0) {
+        if (entry->length == length && entry->text[0] == text[0] && memcmp(entry->text, text, length) == 0) {
             return entry->kind;
         }
     }
@@ -310,11 +310,16 @@ static CCTokenKind cc_lookup_keyword(const char *text, size_t length) {
 
 static const CCPunctuatorEntry *cc_match_punctuator(const CCLexer *lexer) {
     size_t index;
+    char first;
 
+    first = lexer->source.text[lexer->offset];
     for (index = 0; index < CC_ARRAY_COUNT(cc_punctuator_table); index++) {
         const CCPunctuatorEntry *entry;
 
         entry = &cc_punctuator_table[index];
+        if (entry->text[0] != first) {
+            continue;
+        }
         if (lexer->offset + entry->length > lexer->source.length) {
             continue;
         }
