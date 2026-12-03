@@ -69,6 +69,7 @@ test: $(TARGET)
 	sh tests/array_shape_limits.sh quick
 	sh tests/program_diff_gen.sh tests/gen/float_programs.awk 3
 	sh tests/program_diff_gen.sh tests/gen/wide_programs.awk 2
+	sh tests/program_diff_gen.sh tests/gen/pointer_programs.awk 2
 	sh tests/invariants_diff.sh agree
 
 # The full sweeps and generator batches. `make test` covers the boundary of each
@@ -79,6 +80,7 @@ test-extended: $(TARGET)
 	sh tests/array_shape_limits.sh full
 	sh tests/program_diff_gen.sh tests/gen/float_programs.awk 10
 	sh tests/program_diff_gen.sh tests/gen/wide_programs.awk 8
+	sh tests/program_diff_gen.sh tests/gen/pointer_programs.awk 8
 
 invariants-refuse: $(TARGET)
 	sh tests/invariants_diff.sh refuse
