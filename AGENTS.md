@@ -32,10 +32,13 @@ examples/        sample C programs used by tests and demos
 
 ## Conventions
 
-- C11, compiled with `-Wall -Wextra -Wpedantic`. A new warning is a bug.
-- Diagnostics carry source locations. Do not add a diagnostic without a line and column.
+- C11, compiled with `-Wall -Wextra -Wpedantic -Werror`, so a new warning fails
+  the build. CI repeats the build under gcc.
+- Diagnostics carry a file, a line, and a column.
+  `tests/diagnostic_location.sh` fails when one does not.
 - Memory ownership is explicit. If a function returns a pointer, its owner is documented at the declaration.
-- New syntax support needs a test in `tests/` covering both success and the diagnostic path.
+- New syntax support needs a test in `tests/` covering both success and the
+  diagnostic path.
 
 ## Verification
 
