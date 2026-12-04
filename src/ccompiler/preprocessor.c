@@ -5,6 +5,7 @@
 #include "ccompiler/util.h"
 
 #include <ctype.h>
+#include <limits.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -818,63 +819,484 @@ static void cc_process_conditional(
     frame->branch_taken = condition;
 }
 
-static bool cc_simple_if_condition(CCPreprocessor *preprocessor, const char *text, size_t length) {
-    char *identifier;
+/* `#if` and `#elif` evaluate an integer constant expression over the macros
+ * defined so far. A condition the evaluator cannot decide is a diagnostic,
+ * never a silently false branch: skipping a guarded block changes the program
+ * the compiler emits. */
+
+#define CC_MAX_IF_DEPTH 16
+
+typedef struct {
+    CCPreprocessor *preprocessor;
+    const char *path;
+    size_t line_offset;
+    size_t line_number;
+    size_t column_base;
+    const char *text;
+    size_t length;
     size_t index;
+    size_t depth;
+    bool failed;
+} CCIfExpression;
 
-    index = cc_skip_spaces(text, length, 0);
-    if (index >= length) {
-        return false;
+typedef struct {
+    const char *op;
+    size_t length;
+    int precedence;
+} CCIfOperator;
+
+/* Longest first, so `<<` is not read as two `<`. */
+static const CCIfOperator cc_if_operators[] = {
+    {"||", 2, 1},
+    {"&&", 2, 2},
+    {"==", 2, 6},
+    {"!=", 2, 6},
+    {"<=", 2, 7},
+    {">=", 2, 7},
+    {"<<", 2, 8},
+    {">>", 2, 8},
+    {"|", 1, 3},
+    {"^", 1, 4},
+    {"&", 1, 5},
+    {"<", 1, 7},
+    {">", 1, 7},
+    {"+", 1, 9},
+    {"-", 1, 9},
+    {"*", 1, 10},
+    {"/", 1, 10},
+    {"%", 1, 10},
+};
+
+static long long cc_if_parse_conditional(CCIfExpression *expression);
+
+static void cc_if_skip_spaces(CCIfExpression *expression) {
+    while (expression->index < expression->length && isspace((unsigned char)expression->text[expression->index])) {
+        expression->index++;
+    }
+}
+
+static void cc_if_fail(CCIfExpression *expression, const char *format, ...) {
+    va_list args;
+
+    if (expression->failed) {
+        return;
+    }
+    expression->failed = true;
+
+    va_start(args, format);
+    cc_diagnostic_buffer_vadd(
+        &expression->preprocessor->diagnostics,
+        (CCSpan){
+            .offset = expression->line_offset,
+            .line = expression->line_number,
+            .column = expression->column_base + expression->index + 1,
+            .length = 1,
+        },
+        1,
+        expression->path,
+        format,
+        args
+    );
+    va_end(args);
+}
+
+static unsigned long long cc_if_apply_binary(CCIfExpression *expression, const char *op, unsigned long long left, unsigned long long right) {
+    if (strcmp(op, "||") == 0) {
+        return (left != 0) || (right != 0);
+    }
+    if (strcmp(op, "&&") == 0) {
+        return (left != 0) && (right != 0);
+    }
+    if (strcmp(op, "|") == 0) {
+        return left | right;
+    }
+    if (strcmp(op, "^") == 0) {
+        return left ^ right;
+    }
+    if (strcmp(op, "&") == 0) {
+        return left & right;
+    }
+    if (strcmp(op, "==") == 0) {
+        return left == right;
+    }
+    if (strcmp(op, "!=") == 0) {
+        return left != right;
+    }
+    if (strcmp(op, "<") == 0) {
+        return (long long)left < (long long)right;
+    }
+    if (strcmp(op, ">") == 0) {
+        return (long long)left > (long long)right;
+    }
+    if (strcmp(op, "<=") == 0) {
+        return (long long)left <= (long long)right;
+    }
+    if (strcmp(op, ">=") == 0) {
+        return (long long)left >= (long long)right;
+    }
+    if (strcmp(op, "<<") == 0) {
+        if (right >= 64) {
+            cc_if_fail(expression, "shift count is not in [0, 63] in the condition");
+            return 0;
+        }
+        return left << right;
+    }
+    if (strcmp(op, ">>") == 0) {
+        if (right >= 64) {
+            cc_if_fail(expression, "shift count is not in [0, 63] in the condition");
+            return 0;
+        }
+        return (long long)left >> right;
+    }
+    if (strcmp(op, "+") == 0) {
+        return left + right;
+    }
+    if (strcmp(op, "-") == 0) {
+        return left - right;
+    }
+    if (strcmp(op, "*") == 0) {
+        return left * right;
+    }
+    if (strcmp(op, "/") == 0 || strcmp(op, "%") == 0) {
+        if (right == 0) {
+            cc_if_fail(expression, "division by zero in the condition");
+            return 0;
+        }
+        if (op[0] == '/') {
+            return (long long)left / (long long)right;
+        }
+        return (long long)left % (long long)right;
     }
 
-    if (text[index] == '0') {
-        return false;
-    }
+    cc_if_fail(expression, "unsupported operator '%s' in the condition", op);
+    return 0;
+}
 
-    if (text[index] == '1') {
-        return true;
-    }
+static unsigned long long cc_if_parse_number(CCIfExpression *expression) {
+    unsigned long long value;
+    unsigned base;
+    size_t start;
 
-    /* Word-boundary check: "definitely" must not match "defined". */
-    if (strncmp(text + index, "defined", 7) == 0
-        && (index + 7 >= length || !cc_is_identifier_part(text[index + 7]))) {
-        index += 7;
-        index = cc_skip_spaces(text, length, index);
-        if (index < length && text[index] == '(') {
-            index++;
-            index = cc_skip_spaces(text, length, index);
-            if (cc_parse_identifier(text, length, &index, &identifier)) {
-                bool defined;
+    start = expression->index;
+    base = 10;
 
-                index = cc_skip_spaces(text, length, index);
-                if (index >= length || text[index] != ')') {
-                    free(identifier);
-                    return false;
-                }
-                defined = cc_find_macro(preprocessor, identifier) != NULL;
-                free(identifier);
-                return defined;
-            }
-        } else if (cc_parse_identifier(text, length, &index, &identifier)) {
-            bool defined;
+    if (expression->text[expression->index] == '0' && expression->index + 1 < expression->length) {
+        char marker;
 
-            defined = cc_find_macro(preprocessor, identifier) != NULL;
-            free(identifier);
-            return defined;
+        marker = expression->text[expression->index + 1];
+        if (marker == 'x' || marker == 'X') {
+            base = 16;
+            expression->index += 2;
+        } else if (marker == 'b' || marker == 'B') {
+            base = 2;
+            expression->index += 2;
+        } else {
+            base = 8;
+            expression->index += 1;
         }
     }
 
-    if (cc_parse_identifier(text, length, &index, &identifier)) {
-        CCMacro *macro;
-        bool result;
+    value = 0;
+    while (expression->index < expression->length) {
+        unsigned digit;
+        char ch;
 
-        macro = cc_find_macro(preprocessor, identifier);
-        result = macro != NULL && strcmp(macro->replacement, "0") != 0;
-        free(identifier);
-        return result;
+        ch = expression->text[expression->index];
+        if (ch >= '0' && ch <= '9') {
+            digit = (unsigned)(ch - '0');
+        } else if (ch >= 'a' && ch <= 'f') {
+            digit = (unsigned)(ch - 'a') + 10;
+        } else if (ch >= 'A' && ch <= 'F') {
+            digit = (unsigned)(ch - 'A') + 10;
+        } else {
+            break;
+        }
+        if (digit >= base) {
+            break;
+        }
+        if (value > (ULLONG_MAX - digit) / base) {
+            cc_if_fail(expression, "integer literal in the condition is too large");
+            return 0;
+        }
+        value = value * base + digit;
+        expression->index++;
     }
 
-    return false;
+    if (expression->index == start) {
+        cc_if_fail(expression, "expected a number in the condition");
+        return 0;
+    }
+
+    while (expression->index < expression->length) {
+        char ch;
+
+        ch = expression->text[expression->index];
+        if (ch == 'u' || ch == 'U' || ch == 'l' || ch == 'L') {
+            expression->index++;
+            continue;
+        }
+        break;
+    }
+
+    return value;
+}
+
+static unsigned long long cc_if_parse_primary(CCIfExpression *expression) {
+    cc_if_skip_spaces(expression);
+    if (expression->index >= expression->length) {
+        cc_if_fail(expression, "expected an expression in the condition");
+        return 0;
+    }
+
+    if (expression->text[expression->index] == '(') {
+        unsigned long long value;
+
+        expression->index++;
+        value = cc_if_parse_conditional(expression);
+        cc_if_skip_spaces(expression);
+        if (expression->index < expression->length && expression->text[expression->index] == ')') {
+            expression->index++;
+        } else {
+            cc_if_fail(expression, "expected ')' in the condition");
+        }
+        return value;
+    }
+
+    if (isdigit((unsigned char)expression->text[expression->index])) {
+        return cc_if_parse_number(expression);
+    }
+
+    if (isalpha((unsigned char)expression->text[expression->index]) || expression->text[expression->index] == '_') {
+        size_t start;
+        char *name;
+        CCMacro *macro;
+
+        start = expression->index;
+        while (expression->index < expression->length
+            && cc_is_identifier_part(expression->text[expression->index])) {
+            expression->index++;
+        }
+        name = cc_duplicate_range(expression->text + start, expression->index - start);
+
+        if (strcmp(name, "defined") == 0) {
+            bool parenthesised;
+            size_t operanded_start;
+            char *operand;
+            bool result;
+
+            cc_if_skip_spaces(expression);
+            parenthesised = expression->index < expression->length && expression->text[expression->index] == '(';
+            if (parenthesised) {
+                expression->index++;
+                cc_if_skip_spaces(expression);
+            }
+            operanded_start = expression->index;
+            if (expression->index >= expression->length
+                || !(isalpha((unsigned char)expression->text[expression->index])
+                    || expression->text[expression->index] == '_')) {
+                free(name);
+                cc_if_fail(expression, "expected a macro name after 'defined'");
+                return 0;
+            }
+            while (expression->index < expression->length
+                && cc_is_identifier_part(expression->text[expression->index])) {
+                expression->index++;
+            }
+            operand = cc_duplicate_range(expression->text + operanded_start, expression->index - operanded_start);
+            result = cc_find_macro(expression->preprocessor, operand) != NULL;
+            free(operand);
+            free(name);
+
+            if (parenthesised) {
+                cc_if_skip_spaces(expression);
+                if (expression->index < expression->length && expression->text[expression->index] == ')') {
+                    expression->index++;
+                } else {
+                    cc_if_fail(expression, "expected ')' after the macro name");
+                    return 0;
+                }
+            }
+            return result ? 1 : 0;
+        }
+
+        macro = cc_find_macro(expression->preprocessor, name);
+        if (macro == NULL) {
+            free(name);
+            /* C11 6.10.1p4: an identifier with no definition evaluates to 0. */
+            return 0;
+        }
+
+        if (macro->is_function_like) {
+            cc_if_fail(expression, "function-like macro '%s' is not supported in a condition", name);
+            free(name);
+            return 0;
+        }
+
+        if (macro->replacement[0] == '\0') {
+            cc_if_fail(expression, "macro '%s' expands to nothing in the condition", name);
+            free(name);
+            return 0;
+        }
+
+        if (expression->depth >= CC_MAX_IF_DEPTH) {
+            cc_if_fail(expression, "macro '%s' nests too deeply in the condition", name);
+            free(name);
+            return 0;
+        }
+
+        {
+            CCIfExpression nested;
+            unsigned long long value;
+
+            /* The replacement is evaluated where the name is used, so a bad
+             * replacement reports the line that depends on it. */
+            nested = *expression;
+            nested.text = macro->replacement;
+            nested.length = strlen(macro->replacement);
+            nested.index = 0;
+            nested.depth = expression->depth + 1;
+            value = cc_if_parse_conditional(&nested);
+            cc_if_skip_spaces(&nested);
+            if (!nested.failed && nested.index < nested.length) {
+                cc_if_fail(&nested, "macro '%s' does not expand to an expression", name);
+            }
+            if (nested.failed) {
+                expression->failed = true;
+                free(name);
+                return 0;
+            }
+            free(name);
+            return value;
+        }
+    }
+
+    cc_if_fail(expression, "unsupported token '%c' in the condition", expression->text[expression->index]);
+    expression->index++;
+    return 0;
+}
+
+static unsigned long long cc_if_parse_unary(CCIfExpression *expression) {
+    cc_if_skip_spaces(expression);
+    if (expression->index >= expression->length) {
+        cc_if_fail(expression, "expected an expression in the condition");
+        return 0;
+    }
+
+    if (expression->text[expression->index] == '!') {
+        expression->index++;
+        return cc_if_parse_unary(expression) == 0;
+    }
+    if (expression->text[expression->index] == '~') {
+        expression->index++;
+        return ~cc_if_parse_unary(expression);
+    }
+    if (expression->text[expression->index] == '-') {
+        expression->index++;
+        return (unsigned long long)-(long long)cc_if_parse_unary(expression);
+    }
+    if (expression->text[expression->index] == '+') {
+        expression->index++;
+        return cc_if_parse_unary(expression);
+    }
+
+    return cc_if_parse_primary(expression);
+}
+
+static unsigned long long cc_if_parse_binary(CCIfExpression *expression, int min_precedence) {
+    unsigned long long left;
+
+    left = cc_if_parse_unary(expression);
+
+    for (;;) {
+        const CCIfOperator *match;
+        size_t operator_index;
+        unsigned long long right;
+
+        cc_if_skip_spaces(expression);
+        if (expression->index >= expression->length) {
+            return left;
+        }
+
+        match = NULL;
+        for (operator_index = 0; operator_index < CC_ARRAY_COUNT(cc_if_operators); operator_index++) {
+            const CCIfOperator *candidate;
+
+            candidate = &cc_if_operators[operator_index];
+            if (expression->index + candidate->length > expression->length) {
+                continue;
+            }
+            if (strncmp(expression->text + expression->index, candidate->op, candidate->length) == 0) {
+                match = candidate;
+                break;
+            }
+        }
+
+        if (match == NULL || match->precedence < min_precedence) {
+            return left;
+        }
+
+        expression->index += match->length;
+        right = cc_if_parse_binary(expression, match->precedence + 1);
+        left = cc_if_apply_binary(expression, match->op, left, right);
+    }
+}
+
+static long long cc_if_parse_conditional(CCIfExpression *expression) {
+    unsigned long long condition;
+
+    condition = cc_if_parse_binary(expression, 1);
+    cc_if_skip_spaces(expression);
+    if (expression->index < expression->length && expression->text[expression->index] == '?') {
+        unsigned long long when_true;
+        unsigned long long when_false;
+
+        expression->index++;
+        when_true = cc_if_parse_conditional(expression);
+        cc_if_skip_spaces(expression);
+        if (expression->index < expression->length && expression->text[expression->index] == ':') {
+            expression->index++;
+        } else {
+            cc_if_fail(expression, "expected ':' in the condition");
+            return 0;
+        }
+        when_false = cc_if_parse_conditional(expression);
+        return condition != 0 ? when_true : when_false;
+    }
+
+    return (long long)condition;
+}
+
+static bool cc_simple_if_condition(
+    CCPreprocessor *preprocessor,
+    const char *path,
+    size_t line_offset,
+    size_t line_number,
+    const char *text,
+    size_t length,
+    size_t column_base
+) {
+    CCIfExpression expression;
+    long long value;
+
+    memset(&expression, 0, sizeof(expression));
+    expression.preprocessor = preprocessor;
+    expression.path = path;
+    expression.line_offset = line_offset;
+    expression.line_number = line_number;
+    expression.column_base = column_base;
+    expression.text = text;
+    expression.length = length;
+
+    value = cc_if_parse_conditional(&expression);
+    cc_if_skip_spaces(&expression);
+    if (!expression.failed && expression.index < expression.length) {
+        cc_if_fail(&expression, "unexpected token '%c' in the condition", expression.text[expression.index]);
+    }
+
+    if (expression.failed) {
+        return false;
+    }
+    return value != 0;
 }
 
 static void cc_preprocess_path(CCPreprocessor *preprocessor, const char *path, CCStringBuilder *output);
@@ -1020,7 +1442,15 @@ static void cc_process_directive(
     if (strcmp(directive, "if") == 0) {
         bool condition;
 
-        condition = cc_simple_if_condition(preprocessor, line_text + index, line_length - index);
+        condition = cc_simple_if_condition(
+            preprocessor,
+            path,
+            line_offset,
+            line_number,
+            line_text + index,
+            line_length - index,
+            index
+        );
         cc_process_conditional(preprocessor, condition, false);
         cc_builder_append_char(output, '\n');
         free(directive);
@@ -1039,7 +1469,15 @@ static void cc_process_directive(
         }
 
         frame = &preprocessor->conditionals[preprocessor->conditional_count - 1];
-        condition = cc_simple_if_condition(preprocessor, line_text + index, line_length - index);
+        condition = cc_simple_if_condition(
+            preprocessor,
+            path,
+            line_offset,
+            line_number,
+            line_text + index,
+            line_length - index,
+            index
+        );
         frame->current_active = frame->parent_active && !frame->branch_taken && condition;
         if (condition) {
             frame->branch_taken = true;

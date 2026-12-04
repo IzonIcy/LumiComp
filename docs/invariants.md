@@ -505,14 +505,57 @@ Before the fix the compiled `main` stored 42 at a slot below `%rsp` and the
 call overwrote it, so the program returned 1. clang returns 0, so the row runs
 under `make test`.
 
+## 13. A condition the preprocessor cannot decide is a diagnostic (fixed)
+
+**Statement.** `#if` and `#elif` evaluate the integer constant expression they
+are given, and a condition the evaluator cannot represent is a located
+diagnostic. No condition is answered `0` because the evaluator did not
+recognise it.
+
+**Sites.** `cc_simple_if_condition` in `preprocessor.c` answered `false` for
+every condition it did not recognise. It read a leading `0` as false, a leading
+`1` as true, `defined` and a bare identifier, and returned false otherwise.
+`#if 2 > 1`, `#if !defined(A)`, `#if -1 < 0`, `#if +1`, and `#if ~0` all dropped
+their block silently. It is now a precedence-climbing evaluator over integer
+literals (decimal, hex, octal, binary, with suffixes), `defined`, and object-like
+macros, covering `! ~ + - * / % << >> < <= > >= == != & ^ | && || ?:`, with
+`CC_MAX_IF_DEPTH` nesting for macros. Division by zero, a shift count outside
+`[0, 63]`, a function-like macro, a macro that expands to nothing, trailing
+tokens, and any other token are diagnosed where they appear. An identifier with
+no definition still evaluates to 0, which is what C11 6.10.1p4 says.
+
+**Blast radius.** Every guarded block whose condition needed arithmetic,
+comparison, or negation was compiled out. That is a silent change to the
+program: the front end never saw the code, so nothing downstream could notice.
+It is the class of defect that shows up as a missing feature rather than a wrong
+answer.
+
+**Evidence.** `tests/preprocessor_if_smoke.sh` runs 41 checks: 36 conditions
+whose kept lines are pinned and also compared with clang's preprocessor, and 5
+conditions that must be refused with a located diagnostic. The suite is on the
+`make test` line. Against the binary built from the commit before this fix, it
+fails 26 of the 41.
+
+```sh
+$ sh tests/preprocessor_if_smoke.sh
+if-expression tests passed (41 checks)
+```
+
+A generator that writes random nests of `#if`/`#ifdef`/`#elif`/`#else` with
+`defined`, `!`, arithmetic, and `#undef` compared the preprocessor's output
+with `clang -E -P` on 700 programs. The old evaluator diverged on 12 of 400;
+the fix diverges on 0 of 700.
+
 ## What this work did not cover
 
 - Struct layout: sema computes field offsets and alignment in
   `cc_resolve_record_specifier` that the backend never consumes, because member
   access is rejected in `cc_asm_parse_place`. The offsets are unchecked by any
   test that executes code.
-- The preprocessor's `#if` evaluator has its own arithmetic; it was not audited
-  here.
+- The preprocessor's `#if` evaluator was audited after this document was
+  written; section 13 records what it found and how it is now covered. What it
+  still does not do is expand a function-like macro in a condition, which is
+  refused rather than evaluated.
 - Local depth limits: frame overruns are diagnosed rather than scaled in
   `cc_asm_emit_function`, and the interaction between the per-object check in
   `cc_asm_add_local` and the whole-frame check was not exercised beyond

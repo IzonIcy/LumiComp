@@ -60,6 +60,7 @@ lexer_smoke.sh
 parser_smoke.sh
 preprocessor_smoke.sh
 diagnostic_location.sh
+preprocessor_if_smoke.sh
 sema_smoke.sh
 codegen_smoke.sh
 golden_smoke.sh
