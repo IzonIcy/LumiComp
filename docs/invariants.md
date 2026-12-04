@@ -21,6 +21,11 @@ stopping. Both are recorded below and both are fixed.
 Two invariants held before this work and still hold. Their evidence is the code
 plus an exhaustive check over the array-size arithmetic.
 
+A later sweep of the same kind found one more, this one a legality bug rather
+than a miscompile: the semantic check rejected a legal repeat of a file-scope
+declaration, so `int x; int x;` and `extern int x; int x = 5;` both failed. It
+is section 12, and it is fixed.
+
 Reproduce everything in this document with:
 
 ```sh
@@ -504,6 +509,43 @@ exit=0
 Before the fix the compiled `main` stored 42 at a slot below `%rsp` and the
 call overwrote it, so the program returned 1. clang returns 0, so the row runs
 under `make test`.
+
+## 12. A repeated file-scope declaration is one object (fixed)
+
+**Statement.** A declaration of an object at file scope that repeats a name
+already declared there, with the same type, names the same object. A
+declaration without an initializer is tentative, and `extern int x;` followed by
+`int x = 5;` is one definition. Two definitions of one name are an error, and
+inside a block every repeat is an error.
+
+**Sites.** Two changes, because the check and the emitter each assumed the name
+appears once. `cc_add_symbol_to_current_scope` in `sema.c` reported every
+repeat of an object as a redeclaration. It now merges a repeat at file scope
+when `cc_type_equal` holds for the type, keeps the defining span, and refuses
+only the second definition. `cc_codegen_declaration` in `codegen.c` emitted a
+`global` line per declaration, so it now records the names it has declared in
+`context.declared_globals` and emits storage for the first declaration only.
+
+**Blast radius.** Only legal programs were affected, and the compiler rejected
+them, so no program was miscompiled. Fixing only the semantic check is worse
+than the bug: both declarations reach the IR, the backend accepts both, and the
+assembler rejects the output with `symbol '_x' is already defined`. The two
+changes have to land together, which is why the case exercises both.
+
+**Evidence.** `tests/invariants/tentative_definition.c` declares `int counter;`
+twice, defines `int limit = 7;` after `extern int limit;`, and re-declares
+`int shared = 3;` as extern. It exits 0 only when all three read back the
+written value, and clang exits 0 for the same program, so the row runs under
+`make test`.
+
+```sh
+$ ./build/bin/C-Compiler build tests/invariants/tentative_definition.c /tmp/tent && /tmp/tent; echo "exit=$?"
+exit=0
+```
+
+The refusals are pinned in `tests/data/smoke_cases.txt`: a second definition,
+a file-scope repeat with a different type, and a repeat inside a block each run
+`check` and assert the exit status and the message.
 
 ## 13. A condition the preprocessor cannot decide is a diagnostic (fixed)
 
