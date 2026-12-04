@@ -1,0 +1,25 @@
+# The properties the backend must hold, one row each.
+#
+# Fields, tab separated:
+#
+#   number     the invariant number, matching the invariant column in manifest.tsv
+#   status     fixed (a defect this repo shipped and repaired) or holds
+#   statement  the property itself, one sentence
+#   evidence   the case names from manifest.tsv, or a script or program when no
+#              manifest row can express the evidence
+#
+# tests/invariants/gen_doc.sh renders this table and manifest.tsv into
+# docs/invariants.md, and fails when a number appears in one file and not the
+# other.
+# number	status	statement	evidence
+1	fixed	For a pointer p of type T *, p + n advances n * sizeof(T) bytes and *(p + n) is p[n].	pointer_arith_scaling pointer_subscript_scaling
+2	fixed	A call passes every argument it names, and staging one argument never clobbers a register that already holds another.	argument_count_truncation argument_register_clobber
+3	fixed	A function definition has at most six integer parameters, the number of integer argument registers, and more is refused with a located diagnostic.	integer_parameter_limit
+4	fixed	A constant expression keeps its operands' signedness and the casts inside it, so a folded value is the value the expression has at run time.	const_fold_unsigned const_fold_narrowing
+5	fixed	A relational comparison is false when either operand is NaN; == is false and != is true.	nan_comparison
+6	fixed	A _Bool object holds 0 or 1 after any store or cast.	bool_store_canonicalizes
+7	fixed	Every type name in the IR names a type the backend can resolve, including a typedef declared inside a function body.	block_scope_typedef
+8	holds	An accepted array type's byte count is the exact product of its dimensions and does not wrap, and a rejected one does not fit in size_t.	tests/invariants/cbmc/array_size_exhaustive.c
+9	holds	At every call no value lives only in a register, and %rsp is a multiple of 16.	stack_alignment
+10	fixed	A pointer to an incomplete type cannot be offset and is refused with a located diagnostic.	tests/surface/incomplete_pointer_offset.c
+11	fixed	A store to a global writes the global object and never takes a stack slot.	global_store_frame

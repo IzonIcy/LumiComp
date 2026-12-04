@@ -1,0 +1,11 @@
+# Advertised gaps in src/ with no program that reaches them.
+#
+# tests/lint_surface_claims.sh requires every "... not supported yet" and
+# "... does not support ... yet" diagnostic in src/ to have a row in
+# manifest.tsv. These phrases have none: an earlier stage rejects every program
+# that would reach them, so the string is dead code. Delete the branch when you
+# touch it; do not add a row for a program that cannot exist.
+# phrase	why no program reaches it
+array type without a constant size is not supported yet	codegen rejects an array without a constant size before the IR is built
+array of a typedef'd array is not supported yet	a typedef of an array type is rejected before any declarator uses it
+x86-64 backend does not support struct values yet	assignment and casts to a struct type are rejected as member access first

@@ -1,42 +1,37 @@
 # LumiComp
 
-A C compiler written in C. Pipeline: lex, preprocess, parse, semantic analysis, lower to textual IR. It is a subset compiler, not an ISO C implementation.
+A C compiler written in C: lex, preprocess, parse, semantic analysis, lower to
+textual IR, then x86-64 assembly. It is a subset compiler, not an ISO C
+implementation.
 
 ## Commands
 
 ```sh
-make          # build -> build/bin/C-Compiler
-make test     # smoke suites, golden IR, array and float differential checks
-make analyze  # clang static analyzer
-make verify   # both
-make fuzz     # ASan/UBSan harness, then: ./build/bin/fuzz-standalone examples/*.c
-make sanitizers
+make test     # the gate: smoke suites, golden IR, differential checks, manifests
+make verify   # test, refusal rows, static analyzer, generated-doc check
+make werror   # the same build with -Werror
+make docs     # regenerate docs/invariants.md and docs/surface.md
+make fuzz     # portable ASan/UBSan harness, then: ./build/bin/fuzz-standalone examples/*.c
 ```
 
-Regenerate golden files only after an intentional codegen change:
+## Where the rules live
 
-```sh
-UPDATE_GOLDEN=1 sh tests/golden_smoke.sh
-```
+Anything a machine can check is a check, not a sentence here.
 
-## Layout
+- A new warning fails `make werror`.
+- A diagnostic without a file, line, and column fails `tests/diagnostics_located.sh`.
+- A gap the compiler advertises needs a program in `tests/surface/`, or a reason
+  in `tests/surface/unreachable.tsv`, or `tests/lint_surface_claims.sh` fails.
+- An invariant needs a case in `tests/invariants/manifest.tsv`, a statement in
+  `tests/invariants/statements.tsv`, and both feed the generated docs.
+- `make docs-check` fails when a generated page and its table disagree.
 
-```
-src/ccompiler/   compiler sources, one concern per file
-include/         shared headers
-tests/           shell-driven smoke suites, golden files, data-driven cases,
-                 tests/arrays/ and tests/floats/ run the same programs through clang
-fuzz/            libFuzzer and standalone harnesses
-examples/        sample C programs used by tests and demos
-```
+## What no check can settle
 
-## Conventions
-
-- C11, compiled with `-Wall -Wextra -Wpedantic`. A new warning is a bug.
-- Diagnostics carry source locations. Do not add a diagnostic without a line and column.
-- Memory ownership is explicit. If a function returns a pointer, its owner is documented at the declaration.
-- New syntax support needs a test in `tests/` covering both success and the diagnostic path.
-
-## Verification
-
-`make verify` before reporting done. For a parser or semantic change, also run the fuzzer for a short window and confirm no crash. Golden diffs are expected only when you changed codegen on purpose; read the diff before accepting it.
+- If a function returns a pointer, say who owns it at the declaration. There are
+  no ownership types here, so the convention stays prose.
+- A golden diff is a claim about code generation. Read it before running
+  `UPDATE_GOLDEN=1 sh tests/golden_smoke.sh`: the suite proves the files match,
+  not that they are right.
+- When a check fails, fix the cause it names. Suppressing a diagnostic, updating
+  a golden file, or editing a manifest row moves the bug into the diff.

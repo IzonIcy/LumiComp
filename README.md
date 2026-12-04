@@ -26,56 +26,21 @@ chibicc is the other small C compiler people read to learn how one works, and it
 
 ## The pipeline
 
-Roughly 14,000 lines across `src/` and `include/`, one concern per file. The front end is about 10,600 of them; the x86-64 backend is the rest. Each stage has its own subcommand, so you can stop and read the output anywhere.
+Roughly 14,000 lines across `src/` and `include/`, one concern per file. Each
+stage has its own subcommand, so you can stop and read the output anywhere.
 
-### Lexer
+`lexer.c` turns bytes into tokens, `preprocessor.c` resolves includes and
+macros, `parser.c` builds the AST, `sema.c` resolves scopes and types, and
+`codegen.c` lowers to readable textual IR that `x86.c` turns into x86-64
+assembly. `examples/feature_showcase.c` exercises one of each feature the front
+end accepts, and the suites under `tests/` pin the rest.
 
-- identifiers and C keywords
-- integer literals in decimal, octal, and hexadecimal, plus a 0b-style binary extension
-- floating literals, including hexadecimal floats such as `0x1.fp3`
-- string and character literals with `u8`, `u`, `U`, and `L` prefixes
-- comments, digraphs, and multi-character punctuators
-
-### Preprocessor
-
-- quoted includes, `#include "file.h"`
-- local angle-bracket includes, `#include <file.h>`
-- object-like and function-like `#define`, plus `#undef`
-- `#if`, `#ifdef`, `#ifndef`, `#elif`, `#else`, and `#endif`
-- `defined(NAME)` and `defined NAME` expressions in `#if` and `#elif`
-- macro expansion and token pasting with `##`
-
-### Parser
-
-A recursive-descent parser over a working C subset:
-
-- typedefs, declarations, and function definitions
-- pointer and array declarators, and parameter lists
-- compound statements, labels, and goto
-- if, for, while, do ... while, and switch
-- case, default, return, break, and continue
-- unary, binary, conditional, cast, call, member, and subscript expressions
-- struct and union definitions with field declarations
-
-### Semantic analysis
-
-- scope and symbol-table tracking
-- typedef resolution
-- duplicate declaration checks and undeclared identifier checks
-- function-call arity checks
-- assignment and return-type validation
-- struct and union tag resolution, field layout and alignment, and member access validation for `.` and `->`
-- break, continue, case, and default validation
-- label resolution for goto, with duplicate label, case, and default detection
-- simple non-void return-path checks
-
-### Code generation
-
-The backend lowers the checked program to readable textual IR, covering loops, conditionals, switch statements, labels and goto, and folding constant integer expressions during lowering.
-
-Array declarations keep their dimensions in the IR (`int[4][5]`), so the backend computes element strides from the type instead of guessing, and an array used as a value decays to its address the way C says it should. Arrays of any compile-time dimension work as objects, at file scope or in a function body.
-
-`src/ccompiler/x86.c` then walks that IR and writes x86-64 assembly, one value per stack slot, no register allocation. Integers and doubles convert at every boundary the source crosses: assignment, return, arithmetic operand, comparison, call argument and cast. `C-Compiler build` assembles and links the result with the system `cc`. Assembly syntax follows the host object format, Mach-O on Darwin and ELF elsewhere.
+Array declarations keep their dimensions in the IR (`int[4][5]`), so the backend
+computes element strides from the type, and an array used as a value decays to
+its address. The backend has no register allocator: every value lives in a stack
+slot, which makes the output correct before it is fast. `C-Compiler build`
+assembles and links the result with the system `cc`, and the assembly follows the
+host object format, Mach-O on Darwin and ELF elsewhere.
 
 ## Build and run
 
@@ -137,42 +102,17 @@ endfunc
 
 ## Verification
 
-```sh
-make test       # smoke suites, golden IR, and the array and float differential checks
-make analyze    # clang static analyzer
-make verify     # both
-```
+`make test` runs the smoke suites, the golden IR diffs, the differential checks
+against clang, and the surface and invariant manifests. `make verify` adds the
+refusal rows, the static analyzer, and a check that the generated docs match
+their tables. `make werror` builds the same thing with `-Werror`, `make
+sanitizers` reruns the suites under ASan and UBSan, and `make fuzz` builds the
+portable harness.
 
-The golden suite diffs the IR emitted for each case against the committed files in `tests/golden/`. A differential check also confirms that LumiComp and `clang -fsyntax-only` accept and reject the same test programs. The array suite goes further and runs both compilers: every program in `tests/arrays/` has to match `clang` on stdout and exit status. Regenerate the goldens only after an intentional codegen change:
+Golden files change only with an intentional codegen change:
 
 ```sh
 UPDATE_GOLDEN=1 sh tests/golden_smoke.sh
 ```
 
-Run the suites under ASan and UBSan with `make sanitizers`.
-
-Fuzz with the portable harness:
-
-```sh
-make fuzz
-./build/bin/fuzz-standalone examples/*.c
-```
-
-On systems with the libFuzzer runtime, such as Linux with clang, build the coverage-guided harness instead:
-
-```sh
-make fuzz-libfuzzer
-mkdir -p build/fuzz-corpus
-cp examples/*.c tests/*.c build/fuzz-corpus/
-./build/bin/fuzz-pipeline -max_total_time=60 build/fuzz-corpus
-```
-
-`.github/workflows/ci.yml` runs a clang and gcc matrix, static analysis, sanitizer-backed tests, a warnings-as-errors build, and a short fuzzing smoke run on pushes and pull requests.
-
-## What it does not do yet
-
-- The assembly target covers integers, doubles, pointers, arrays, control flow and calls, not the whole language. Structs, single-precision floats, `sizeof`, declarators that mix pointers and arrays, typedefs of array types, arrays over four dimensions, local objects over the 2 KB frame limit, and more than six integer call arguments are rejected with a located diagnostic.
-- No include search path. `#include` resolves next to the including file or from an absolute path, so `#include <stdio.h>` fails to open.
-- Preprocessor coverage stays on local includes and common macro flows.
-- Bit-fields, flexible array members, and full function-pointer coverage are incomplete.
-- No optimization passes. Folding constant integer expressions during lowering is all the backend does.
+`.github/workflows/ci.yml` runs all of it on every push and pull request.

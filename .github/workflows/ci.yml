@@ -53,7 +53,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Build and test with warnings as errors
-        run: make clean && make test CC=clang CFLAGS="-std=c11 -Wall -Wextra -Wpedantic -O2 -Werror"
+        run: make werror CC=clang
 
   fuzz:
     runs-on: ubuntu-latest
