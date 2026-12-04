@@ -43,6 +43,7 @@ Roughly 14,000 lines across `src/` and `include/`, one concern per file. The fro
 - object-like and function-like `#define`, plus `#undef`
 - `#if`, `#ifdef`, `#ifndef`, `#elif`, `#else`, and `#endif`
 - `defined(NAME)` and `defined NAME` expressions in `#if` and `#elif`
+- integer constant expressions in `#if` and `#elif`: `! ~ + - * / % << >> < <= > >= == != & ^ | && || ?:`, over literals and object-like macros
 - macro expansion and token pasting with `##`
 
 ### Parser
