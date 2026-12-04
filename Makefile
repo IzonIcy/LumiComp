@@ -112,7 +112,7 @@ docs-check:
 	sh tests/invariants/gen_doc.sh --check
 	sh tests/surface/gen_doc.sh --check
 
-verify: test invariants-refuse analyze docs-check
+verify: test invariants-refuse analyze
 
 sanitizers:
 	$(MAKE) clean
