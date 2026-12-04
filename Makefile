@@ -2,6 +2,7 @@ CC ?= cc
 CFLAGS ?= -std=c11 -Wall -Wextra -Wpedantic -O2 -g
 CPPFLAGS ?= -Iinclude
 ANALYZER ?= clang
+JOBS ?=
 FUZZ_CC ?= clang
 
 TARGET := build/bin/C-Compiler
@@ -51,26 +52,7 @@ $(FUZZ_PARSE_LIBFUZZER_TARGET): $(FUZZ_SOURCES) fuzz/parser_fuzz.c
 		$(FUZZ_SOURCES) fuzz/parser_fuzz.c -o $@
 
 test: $(TARGET)
-	sh tests/string_index_smoke.sh
-	sh tests/data_driven_smoke.sh
-	sh tests/lexer_smoke.sh
-	sh tests/parser_smoke.sh
-	sh tests/preprocessor_smoke.sh
-	sh tests/sema_smoke.sh
-	sh tests/codegen_smoke.sh
-	sh tests/golden_smoke.sh
-	sh tests/assembly_e2e.sh
-	sh tests/array_diff.sh
-	sh tests/float_diff.sh
-	sh tests/regression_diff.sh
-	sh tests/clang_diff.sh
-	sh tests/const_fold_limits.sh quick
-	sh tests/nesting_limits.sh quick
-	sh tests/array_shape_limits.sh quick
-	sh tests/program_diff_gen.sh tests/gen/float_programs.awk 3
-	sh tests/program_diff_gen.sh tests/gen/wide_programs.awk 2
-	sh tests/program_diff_gen.sh tests/gen/pointer_programs.awk 2
-	sh tests/invariants_diff.sh agree
+	JOBS=$(JOBS) sh tests/run_suites.sh
 
 # The full sweeps and generator batches. `make test` covers the boundary of each
 # sweep on every commit; this walks each range and is what CI runs.
