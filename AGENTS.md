@@ -8,7 +8,7 @@ implementation.
 
 ```sh
 make test     # the gate: smoke suites, golden IR, differential checks, manifests
-make verify   # test, refusal rows, static analyzer, generated-doc check
+make verify   # test, refusal rows, static analyzer
 make werror   # the same build with -Werror
 make docs     # regenerate docs/invariants.md and docs/surface.md
 make fuzz     # portable ASan/UBSan harness, then: ./build/bin/fuzz-standalone examples/*.c
@@ -24,7 +24,8 @@ Anything a machine can check is a check, not a sentence here.
   in `tests/surface/unreachable.tsv`, or `tests/lint_surface_claims.sh` fails.
 - An invariant needs a case in `tests/invariants/manifest.tsv`, a statement in
   `tests/invariants/statements.tsv`, and both feed the generated docs.
-- `make docs-check` fails when a generated page and its table disagree.
+- `make docs-check` fails when a generated page and its table disagree, and
+  CI runs it in its own job.
 
 ## What no check can settle
 
