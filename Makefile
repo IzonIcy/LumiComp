@@ -1,5 +1,5 @@
 CC ?= cc
-CFLAGS ?= -std=c11 -Wall -Wextra -Wpedantic -O2 -g
+CFLAGS ?= -std=c11 -Wall -Wextra -Wpedantic -O2 -g -Werror
 CPPFLAGS ?= -Iinclude
 ANALYZER ?= clang
 JOBS ?=
