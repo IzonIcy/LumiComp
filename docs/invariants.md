@@ -23,6 +23,7 @@ refusal to carry a file, line, and column.
 | 9 | At every call no value lives only in a register, and %rsp is a multiple of 16. | holds | `stack_alignment` |
 | 10 | A pointer to an incomplete type cannot be offset and is refused with a located diagnostic. | fixed | `tests/surface/incomplete_pointer_offset.c` |
 | 11 | A store to a global writes the global object and never takes a stack slot. | fixed | `global_store_frame` |
+| 12 | A repeated file-scope declaration of the same object is one definition, not two, and does not reach the assembler as a duplicate symbol. | fixed | `tentative_definition` |
 
 Cases whose evidence is a script or program run on their own: the array-size
 sweep under `tests/invariants/cbmc/` walks every accepted tuple, and

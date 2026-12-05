@@ -69,6 +69,7 @@ typedef struct {
     size_t name_scope_capacity;
     size_t unique_name_counter;
     const char *current_function_name;
+    CCStringIndex declared_globals;
 } CCCodegenContext;
 
 
@@ -1162,7 +1163,18 @@ static void cc_codegen_declaration(CCCodegenContext *context, const CCAstNode *d
         }
 
         if (file_scope) {
-            cc_emit_line(context, "global %s : %s", declarator->text, type_name);
+            /* A name can be declared more than once at file scope: a repeat
+             * without an initializer is tentative. The IR names the object
+             * once, so the second declaration emits neither storage nor a
+             * second label. */
+            if (cc_string_index_find(&context->declared_globals, declarator->text) == CC_STRING_INDEX_NONE) {
+                cc_string_index_insert(
+                    &context->declared_globals,
+                    declarator->text,
+                    context->declared_globals.count
+                );
+                cc_emit_line(context, "global %s : %s", declarator->text, type_name);
+            }
             emitted_name = cc_duplicate_string(declarator->text);
         } else {
             emitted_name = cc_bind_local_name(context, declarator->text);
@@ -1708,6 +1720,7 @@ void cc_codegen_translation_unit(const CCParseResult *parse_result, CCCodegenRes
         cc_pop_name_scope(&context);
     }
     free(context.name_scopes);
+    cc_string_index_free(&context.declared_globals);
 }
 
 void cc_codegen_result_free(CCCodegenResult *result) {

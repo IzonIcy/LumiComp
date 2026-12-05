@@ -1,11 +1,13 @@
 #!/bin/sh
 
-# Every source diagnostic carries a file, a line, and a column.
+# Every diagnostic from a full build carries a file, a line, and a column.
 #
-# The convention in AGENTS.md used to say this in prose. This check runs the
-# compiler over the programs that are meant to fail and requires every
-# "error:" or "warning:" line on stderr to start with path:line:column. A
-# message without a location is unusable in an editor and fails here.
+# tests/diagnostic_location.sh runs the `check` stage over tests/*.c and
+# examples/*.c. This check covers what that one cannot see: the programs under
+# tests/surface/, which fail at the backend, and the rows of
+# tests/invariants/manifest.tsv that must be refused. Every "error:" line on
+# stderr has to start with path:line:column; a message without a location is
+# unusable in an editor and fails here.
 #
 # Driver failures that are not about a source location, such as a missing
 # input file, are out of scope: the corpus is made of files that exist.

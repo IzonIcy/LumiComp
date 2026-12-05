@@ -30,3 +30,4 @@ bool_store_canonicalizes	6	0		0		low
 block_scope_typedef	7	0		0		medium
 stack_alignment	9	0	value=1.500000\n	0	value=1.500000\n	-
 global_store_frame	11	0		0		high
+tentative_definition	12	0		0		-

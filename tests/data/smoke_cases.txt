@@ -21,3 +21,9 @@ check|tests/shift_too_large.c|1|case label must be an integer constant expressio
 check|tests/const_overflow.c|1|case label must be an integer constant expression
 # Regression: a 0b literal wide enough to reach the sign bit must fold without UB
 check|tests/binary_literal_overflow.c|0|semantic analysis succeeded
+# Regression: a file-scope repeat is one object, so the second definition is
+# the only repeat that is refused
+check|tests/file_scope_redefinition.c|1|redefinition of 'duplicated'
+check|tests/file_scope_type_conflict.c|1|redeclaration of 'mismatched' in the same scope
+# Regression: the file-scope merge does not reach into a block
+check|tests/block_scope_redeclaration.c|1|redeclaration of 'repeated' in the same scope

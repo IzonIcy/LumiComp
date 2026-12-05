@@ -1538,6 +1538,32 @@ static CCSymbol *cc_add_symbol_to_current_scope(
             return existing;
         }
 
+        /* A file-scope object may be declared more than once. A declaration
+         * without an initializer is tentative, and `extern int x; int x = 5;`
+         * defines the same object, so a repeat that agrees on the type names
+         * one object as long as at most one declaration defines it. Inside a
+         * block every repeat is still an error. */
+        if (kind == CC_SYMBOL_OBJECT
+            && context->scope_count == 1
+            && cc_type_equal(existing->type, type)) {
+            if (defined && existing->defined) {
+                cc_add_diagnostic(
+                    context,
+                    span,
+                    "redefinition of '%s' (previous definition on line %zu)",
+                    name,
+                    existing->span.line
+                );
+                return existing;
+            }
+
+            if (defined) {
+                existing->defined = true;
+                existing->span = span;
+            }
+            return existing;
+        }
+
         cc_add_diagnostic(
             context,
             span,
@@ -2518,7 +2544,7 @@ static void cc_visit_declaration(CCSemaContext *context, const CCAstNode *declar
             symbol_kind,
             declared_type,
             declarator->span,
-            false,
+            initializer != NULL,
             &was_added
         );
 

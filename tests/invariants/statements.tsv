@@ -23,3 +23,4 @@
 9	holds	At every call no value lives only in a register, and %rsp is a multiple of 16.	stack_alignment
 10	fixed	A pointer to an incomplete type cannot be offset and is refused with a located diagnostic.	tests/surface/incomplete_pointer_offset.c
 11	fixed	A store to a global writes the global object and never takes a stack slot.	global_store_frame
+12	fixed	A repeated file-scope declaration of the same object is one definition, not two, and does not reach the assembler as a duplicate symbol.	tentative_definition

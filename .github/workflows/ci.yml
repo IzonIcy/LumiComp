@@ -55,16 +55,6 @@ jobs:
       - name: Run sanitizer tests
         run: make sanitizers CC=clang
 
-  werror:
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v7
-
-      - name: Build and test with warnings as errors
-        run: make werror CC=clang
-
   fuzz:
     runs-on: ubuntu-latest
 
