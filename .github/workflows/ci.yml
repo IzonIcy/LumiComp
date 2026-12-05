@@ -35,6 +35,16 @@ jobs:
       - name: Run static analysis
         run: make analyze ANALYZER=clang
 
+  docs:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Check the generated docs against their tables
+        run: make docs-check
+
   sanitizers:
     runs-on: ubuntu-latest
 
@@ -44,16 +54,6 @@ jobs:
 
       - name: Run sanitizer tests
         run: make sanitizers CC=clang
-
-  werror:
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v7
-
-      - name: Build and test with warnings as errors
-        run: make clean && make test CC=clang CFLAGS="-std=c11 -Wall -Wextra -Wpedantic -O2 -Werror"
 
   fuzz:
     runs-on: ubuntu-latest

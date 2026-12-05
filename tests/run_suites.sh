@@ -60,6 +60,7 @@ lexer_smoke.sh
 parser_smoke.sh
 preprocessor_smoke.sh
 diagnostic_location.sh
+diagnostics_located.sh
 preprocessor_if_smoke.sh
 sema_smoke.sh
 codegen_smoke.sh
@@ -76,6 +77,8 @@ program_diff_gen.sh tests/gen/float_programs.awk 3
 program_diff_gen.sh tests/gen/wide_programs.awk 2
 program_diff_gen.sh tests/gen/pointer_programs.awk 2
 invariants_diff.sh agree
+surface_diff.sh
+lint_surface_claims.sh
 EOF
 
 wait

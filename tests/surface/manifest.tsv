@@ -1,0 +1,30 @@
+# What the compiler refuses, and the diagnostic that says so.
+#
+# One row per program in tests/surface/. Fields, tab separated:
+#
+#   name        the case, minus the .c extension
+#   feature     the gap the program demonstrates, for the generated docs
+#   exit        the exit status LumiComp must produce
+#   message     a substring the diagnostic must contain
+#   clang       accept if clang -fsyntax-only must accept the program
+#
+# Every program here is valid C that LumiComp rejects on purpose. A row that
+# stops producing its message fails here, so a gap cannot quietly disappear
+# from the advertised surface or change into a different error.
+# name	feature	exit	message	clang
+array_of_pointers	mixed pointer and array declarators	1	declarators that mix pointers and arrays are not supported yet	accept
+pointer_to_array	pointer to array declarators	1	declarators that mix pointers and arrays are not supported yet	accept
+array_typedef	typedef of an array type	1	typedefs of array types are not supported yet	accept
+array_unknown_size	arrays without a constant size	1	arrays without a constant size are not supported yet	accept
+five_dims	arrays over four dimensions	1	arrays with more than 4 dimensions are not supported yet	accept
+multidim_parameter	multi-dimensional array parameters	1	multi-dimensional array parameters are not supported yet	accept
+bit_field	bit-field declarations	1	expected ';' after declaration	accept
+flexible_array_member	flexible array members	1	x86-64 backend does not support struct member access yet	accept
+struct_member	struct member access	1	x86-64 backend does not support struct member access yet	accept
+struct_object	sizeof of a struct object	1	x86-64 backend does not support sizeof/alignof expressions yet	accept
+struct_parameter	struct parameters by value	1	x86-64 backend does not support struct parameters by value yet	accept
+cast_to_float	casts to single precision	1	x86-64 backend does not support single precision floats yet	accept
+frame_object	local objects over the frame limit	1	over the 2048 byte frame limit	accept
+function_pointer	function pointer initializers	1	initializer for 'fn': expected function, but got pointer	accept
+implicit_system_include	system include search paths	1	unable to open include 'stdio.h'	accept
+incomplete_pointer_offset	pointer arithmetic on an incomplete type	1	cannot offset a pointer to an incomplete type	reject

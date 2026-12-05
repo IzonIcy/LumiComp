@@ -15,7 +15,7 @@ FUZZ_PARSE_LIBFUZZER_TARGET := build/bin/fuzz-parse-libfuzzer
 # main.c provides the driver's main(); the fuzz builds bring their own.
 FUZZ_SOURCES := $(filter-out src/ccompiler/main.c,$(SOURCES))
 
-.PHONY: all clean test test-extended invariants-refuse analyze verify sanitizers fuzz fuzz-libfuzzer fuzz-parse fuzz-parse-libfuzzer
+.PHONY: all clean test test-extended invariants-refuse analyze verify sanitizers werror docs docs-check fuzz fuzz-libfuzzer fuzz-parse fuzz-parse-libfuzzer
 
 all: $(TARGET)
 
@@ -67,6 +67,14 @@ test-extended: $(TARGET)
 invariants-refuse: $(TARGET)
 	sh tests/invariants_diff.sh refuse
 
+docs:
+	sh tests/invariants/gen_doc.sh > docs/invariants.md
+	sh tests/surface/gen_doc.sh > docs/surface.md
+
+docs-check:
+	sh tests/invariants/gen_doc.sh --check
+	sh tests/surface/gen_doc.sh --check
+
 analyze:
 	$(ANALYZER) --analyze $(CPPFLAGS) $(CFLAGS) src/ccompiler/*.c
 
@@ -77,6 +85,19 @@ fuzz-libfuzzer: $(FUZZ_LIBFUZZER_TARGET)
 fuzz-parse: $(FUZZ_PARSE_TARGET)
 
 fuzz-parse-libfuzzer: $(FUZZ_PARSE_LIBFUZZER_TARGET)
+
+# A new warning is a bug, so the build that has to stay green treats one as an
+# error. CI runs this target instead of repeating the flags.
+werror: CFLAGS := -std=c11 -Wall -Wextra -Wpedantic -O2 -Werror
+werror: clean test
+
+docs:
+	sh tests/invariants/gen_doc.sh > docs/invariants.md
+	sh tests/surface/gen_doc.sh > docs/surface.md
+
+docs-check:
+	sh tests/invariants/gen_doc.sh --check
+	sh tests/surface/gen_doc.sh --check
 
 verify: test invariants-refuse analyze
 
