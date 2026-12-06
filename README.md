@@ -105,7 +105,7 @@ endfunc
 `make test` runs the smoke suites, the golden IR diffs, the differential checks
 against clang, and the surface and invariant manifests. `make verify` adds the
 refusal rows, the static analyzer, and a check that the generated docs match
-their tables. `make werror` builds the same thing with `-Werror`, `make
+their tables. The build is `-Werror`, so a new warning fails it. `make
 sanitizers` reruns the suites under ASan and UBSan, and `make fuzz` builds the
 portable harness.
 
