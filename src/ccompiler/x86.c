@@ -265,9 +265,22 @@ static size_t cc_asm_split_list(CCAsmSlice slice, CCAsmSlice *items, size_t maxi
     return count;
 }
 
+/* Copies a literal's spelling into a local buffer when it fits, so strtoull
+ * and strtod can read it. */
+static bool cc_asm_copy_text(const char *text, char *buffer, size_t capacity) {
+    size_t length;
+
+    length = strlen(text);
+    if (length == 0 || length >= capacity) {
+        return false;
+    }
+
+    memcpy(buffer, text, length + 1);
+    return true;
+}
+
 static bool cc_asm_parse_integer_text(const char *text, long long *value_out, bool *unsigned_out) {
     char buffer[80];
-    size_t length;
     size_t digits_end;
     bool is_unsigned;
     bool negative;
@@ -276,14 +289,12 @@ static bool cc_asm_parse_integer_text(const char *text, long long *value_out, bo
     char *end_pointer;
     int base;
 
-    length = strlen(text);
-    if (length == 0 || length >= sizeof(buffer)) {
+    if (!cc_asm_copy_text(text, buffer, sizeof(buffer))) {
         return false;
     }
-    memcpy(buffer, text, length + 1);
 
     is_unsigned = false;
-    digits_end = length;
+    digits_end = strlen(buffer);
     while (digits_end > 0) {
         char ch;
 
@@ -378,12 +389,11 @@ static bool cc_asm_parse_float_text(const char *text, double *value_out) {
     size_t length;
     char *end_pointer;
 
-    length = strlen(text);
-    if (length == 0 || length >= sizeof(buffer)) {
+    if (!cc_asm_copy_text(text, buffer, sizeof(buffer))) {
         return false;
     }
-    memcpy(buffer, text, length + 1);
 
+    length = strlen(buffer);
     if (buffer[length - 1] == 'f' || buffer[length - 1] == 'F') {
         if (!cc_asm_looks_like_float(buffer)) {
             return false;
