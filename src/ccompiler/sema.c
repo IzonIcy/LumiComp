@@ -145,69 +145,21 @@ typedef struct {
     size_t switch_record_capacity;
 } CCSemaContext;
 
-static const CCSemaType cc_invalid_type = {
-    .kind = CC_SEMA_TYPE_INVALID,
-    .base = NULL,
-    .parameters = NULL,
-    .parameter_count = 0,
-    .variadic = false,
-};
+static const CCSemaType cc_invalid_type = { .kind = CC_SEMA_TYPE_INVALID };
 
-static const CCSemaType cc_void_type = {
-    .kind = CC_SEMA_TYPE_VOID,
-    .base = NULL,
-    .parameters = NULL,
-    .parameter_count = 0,
-    .variadic = false,
-};
+static const CCSemaType cc_void_type = { .kind = CC_SEMA_TYPE_VOID };
 
-static const CCSemaType cc_bool_type = {
-    .kind = CC_SEMA_TYPE_BOOL,
-    .base = NULL,
-    .parameters = NULL,
-    .parameter_count = 0,
-    .variadic = false,
-};
+static const CCSemaType cc_bool_type = { .kind = CC_SEMA_TYPE_BOOL };
 
-static const CCSemaType cc_char_type = {
-    .kind = CC_SEMA_TYPE_CHAR,
-    .base = NULL,
-    .parameters = NULL,
-    .parameter_count = 0,
-    .variadic = false,
-};
+static const CCSemaType cc_char_type = { .kind = CC_SEMA_TYPE_CHAR };
 
-static const CCSemaType cc_int_type = {
-    .kind = CC_SEMA_TYPE_INT,
-    .base = NULL,
-    .parameters = NULL,
-    .parameter_count = 0,
-    .variadic = false,
-};
+static const CCSemaType cc_int_type = { .kind = CC_SEMA_TYPE_INT };
 
-static const CCSemaType cc_long_type = {
-    .kind = CC_SEMA_TYPE_LONG,
-    .base = NULL,
-    .parameters = NULL,
-    .parameter_count = 0,
-    .variadic = false,
-};
+static const CCSemaType cc_long_type = { .kind = CC_SEMA_TYPE_LONG };
 
-static const CCSemaType cc_float_type = {
-    .kind = CC_SEMA_TYPE_FLOAT,
-    .base = NULL,
-    .parameters = NULL,
-    .parameter_count = 0,
-    .variadic = false,
-};
+static const CCSemaType cc_float_type = { .kind = CC_SEMA_TYPE_FLOAT };
 
-static const CCSemaType cc_double_type = {
-    .kind = CC_SEMA_TYPE_DOUBLE,
-    .base = NULL,
-    .parameters = NULL,
-    .parameter_count = 0,
-    .variadic = false,
-};
+static const CCSemaType cc_double_type = { .kind = CC_SEMA_TYPE_DOUBLE };
 
 static bool cc_type_equal(const CCSemaType *left, const CCSemaType *right);
 
