@@ -5,6 +5,22 @@
 #include <stdio.h>
 #include <string.h>
 
+const CCAstNode *cc_ast_find_child(const CCAstNode *node, CCAstKind kind) {
+    size_t index;
+
+    if (node == NULL) {
+        return NULL;
+    }
+
+    for (index = 0; index < node->child_count; index++) {
+        if (node->children[index]->kind == kind) {
+            return node->children[index];
+        }
+    }
+
+    return NULL;
+}
+
 bool cc_ast_specifiers_contain_text(const CCAstNode *specifiers, const char *text) {
     size_t index;
 

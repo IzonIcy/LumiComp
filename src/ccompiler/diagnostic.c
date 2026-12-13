@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static const char *cc_source_path(const CCSourceView *source) {
@@ -123,6 +124,25 @@ static void cc_append_diagnostic(CCDiagnosticBuffer *buffer, CCSpan span, const 
     buffer->count++;
 }
 
+/* Returns true if another diagnostic may be recorded. The first call past
+ * the cap records a single overflow notice; later calls are dropped.
+ * Guards against unbounded memory growth from error cascades on
+ * pathological input (e.g. deeply nested or non-advancing parse errors). */
+static bool cc_diagnostic_buffer_can_add(CCDiagnosticBuffer *buffer) {
+    if (buffer->count < CC_MAX_DIAGNOSTICS) {
+        return true;
+    }
+
+    if (buffer->count == CC_MAX_DIAGNOSTICS) {
+        buffer->items[buffer->count].span = (CCSpan){0};
+        buffer->items[buffer->count].path = NULL;
+        buffer->items[buffer->count].message = cc_duplicate_string("too many errors; further diagnostics suppressed");
+        buffer->count++;
+    }
+
+    return false;
+}
+
 void cc_diagnostic_buffer_vadd(
     CCDiagnosticBuffer *buffer,
     CCSpan span,
@@ -142,17 +162,14 @@ void cc_diagnostic_buffer_vadd(
     cc_append_diagnostic(buffer, span, path, cc_format_message(format, args));
 }
 
-bool cc_diagnostic_buffer_can_add(CCDiagnosticBuffer *buffer) {
-    if (buffer->count < CC_MAX_DIAGNOSTICS) {
-        return true;
+void cc_diagnostic_buffer_free(CCDiagnosticBuffer *buffer) {
+    size_t index;
+
+    for (index = 0; index < buffer->count; index++) {
+        free(buffer->items[index].path);
+        free(buffer->items[index].message);
     }
 
-    if (buffer->count == CC_MAX_DIAGNOSTICS) {
-        buffer->items[buffer->count].span = (CCSpan){0};
-        buffer->items[buffer->count].path = NULL;
-        buffer->items[buffer->count].message = cc_duplicate_string("too many errors; further diagnostics suppressed");
-        buffer->count++;
-    }
-
-    return false;
+    free(buffer->items);
+    memset(buffer, 0, sizeof(*buffer));
 }

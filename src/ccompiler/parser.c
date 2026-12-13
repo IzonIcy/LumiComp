@@ -525,7 +525,9 @@ static CCAstNode *cc_parse_expression(CCParser *parser);
 static CCAstNode *cc_parse_assignment_expression(CCParser *parser);
 static CCAstNode *cc_parse_statement(CCParser *parser);
 static CCAstNode *cc_parse_statement_body(CCParser *parser);
-static CCAstNode *cc_parse_declaration(CCParser *parser);
+static CCAstNode *cc_parse_declaration(CCParser *parser, bool file_scope);
+static CCAstNode *cc_parse_preprocessor_line(CCParser *parser);
+static CCAstNode *cc_parse_function_definition(CCParser *parser, CCParsedSpecifiers specifiers, CCAstNode *declarator);
 static CCParsedDeclarator cc_parse_declarator(CCParser *parser, bool allow_abstract);
 
 static CCAstNode *cc_parse_record_specifier(CCParser *parser) {
@@ -555,7 +557,7 @@ static CCAstNode *cc_parse_record_specifier(CCParser *parser) {
         while (!cc_at(parser, CC_TOKEN_RBRACE) && !cc_at(parser, CC_TOKEN_EOF)) {
             CCAstNode *field_declaration;
 
-            field_declaration = cc_parse_declaration(parser);
+            field_declaration = cc_parse_declaration(parser, false);
             if (field_declaration == NULL) {
                 cc_synchronize_to_semicolon_or_brace(parser);
                 continue;
@@ -948,7 +950,7 @@ static CCAstNode *cc_parse_compound_statement(CCParser *parser) {
         CCAstNode *child;
 
         if (cc_token_begins_declaration_specifier(parser, 0)) {
-            child = cc_parse_declaration(parser);
+            child = cc_parse_declaration(parser, false);
         } else {
             child = cc_parse_statement(parser);
         }
@@ -1247,217 +1249,106 @@ static CCAstNode *cc_parse_cast_expression(CCParser *parser) {
     return cc_parse_unary_expression(parser);
 }
 
-static CCAstNode *cc_parse_multiplicative_expression(CCParser *parser) {
+/* A binary precedence level is one loop: parse the next tighter level, then
+ * fold every operator at this level into a left-associative expression. */
+typedef CCAstNode *(*CCParseOperand)(CCParser *parser);
+
+static CCAstNode *cc_parse_binary_level(
+    CCParser *parser,
+    CCParseOperand parse_operand,
+    const CCTokenKind *operators,
+    size_t operator_count
+) {
     CCAstNode *expression;
+    size_t index;
 
-    expression = cc_parse_cast_expression(parser);
-    while (cc_at(parser, CC_TOKEN_STAR) || cc_at(parser, CC_TOKEN_SLASH) || cc_at(parser, CC_TOKEN_PERCENT)) {
-        CCToken operator_token;
-        CCAstNode *right;
-
-        operator_token = cc_advance(parser);
-        right = cc_parse_cast_expression(parser);
-        if (expression == NULL || right == NULL) {
-            cc_free_ast(right);
+    expression = parse_operand(parser);
+    for (;;) {
+        for (index = 0; index < operator_count; index++) {
+            if (cc_at(parser, operators[index])) {
+                break;
+            }
+        }
+        if (index == operator_count) {
             return expression;
         }
 
-        expression = cc_make_binary_expression(parser, expression, operator_token, right);
-    }
+        {
+            CCToken operator_token;
+            CCAstNode *right;
 
-    return expression;
+            operator_token = cc_advance(parser);
+            right = parse_operand(parser);
+            if (expression == NULL || right == NULL) {
+                cc_free_ast(right);
+                return expression;
+            }
+
+            expression = cc_make_binary_expression(parser, expression, operator_token, right);
+        }
+    }
+}
+
+#define CC_ARRAY_COUNT(array) (sizeof(array) / sizeof((array)[0]))
+
+static CCAstNode *cc_parse_multiplicative_expression(CCParser *parser) {
+    static const CCTokenKind operators[] = {CC_TOKEN_STAR, CC_TOKEN_SLASH, CC_TOKEN_PERCENT};
+
+    return cc_parse_binary_level(parser, cc_parse_cast_expression, operators, CC_ARRAY_COUNT(operators));
 }
 
 static CCAstNode *cc_parse_additive_expression(CCParser *parser) {
-    CCAstNode *expression;
+    static const CCTokenKind operators[] = {CC_TOKEN_PLUS, CC_TOKEN_MINUS};
 
-    expression = cc_parse_multiplicative_expression(parser);
-    while (cc_at(parser, CC_TOKEN_PLUS) || cc_at(parser, CC_TOKEN_MINUS)) {
-        CCToken operator_token;
-        CCAstNode *right;
-
-        operator_token = cc_advance(parser);
-        right = cc_parse_multiplicative_expression(parser);
-        if (expression == NULL || right == NULL) {
-            cc_free_ast(right);
-            return expression;
-        }
-
-        expression = cc_make_binary_expression(parser, expression, operator_token, right);
-    }
-
-    return expression;
+    return cc_parse_binary_level(parser, cc_parse_multiplicative_expression, operators, CC_ARRAY_COUNT(operators));
 }
 
 static CCAstNode *cc_parse_shift_expression(CCParser *parser) {
-    CCAstNode *expression;
+    static const CCTokenKind operators[] = {CC_TOKEN_LEFT_SHIFT, CC_TOKEN_RIGHT_SHIFT};
 
-    expression = cc_parse_additive_expression(parser);
-    while (cc_at(parser, CC_TOKEN_LEFT_SHIFT) || cc_at(parser, CC_TOKEN_RIGHT_SHIFT)) {
-        CCToken operator_token;
-        CCAstNode *right;
-
-        operator_token = cc_advance(parser);
-        right = cc_parse_additive_expression(parser);
-        if (expression == NULL || right == NULL) {
-            cc_free_ast(right);
-            return expression;
-        }
-
-        expression = cc_make_binary_expression(parser, expression, operator_token, right);
-    }
-
-    return expression;
+    return cc_parse_binary_level(parser, cc_parse_additive_expression, operators, CC_ARRAY_COUNT(operators));
 }
 
 static CCAstNode *cc_parse_relational_expression(CCParser *parser) {
-    CCAstNode *expression;
+    static const CCTokenKind operators[] = {CC_TOKEN_LESS, CC_TOKEN_LESS_EQUAL, CC_TOKEN_GREATER, CC_TOKEN_GREATER_EQUAL};
 
-    expression = cc_parse_shift_expression(parser);
-    while (cc_at(parser, CC_TOKEN_LESS)
-        || cc_at(parser, CC_TOKEN_LESS_EQUAL)
-        || cc_at(parser, CC_TOKEN_GREATER)
-        || cc_at(parser, CC_TOKEN_GREATER_EQUAL)) {
-        CCToken operator_token;
-        CCAstNode *right;
-
-        operator_token = cc_advance(parser);
-        right = cc_parse_shift_expression(parser);
-        if (expression == NULL || right == NULL) {
-            cc_free_ast(right);
-            return expression;
-        }
-
-        expression = cc_make_binary_expression(parser, expression, operator_token, right);
-    }
-
-    return expression;
+    return cc_parse_binary_level(parser, cc_parse_shift_expression, operators, CC_ARRAY_COUNT(operators));
 }
 
 static CCAstNode *cc_parse_equality_expression(CCParser *parser) {
-    CCAstNode *expression;
+    static const CCTokenKind operators[] = {CC_TOKEN_EQUAL, CC_TOKEN_NOT_EQUAL};
 
-    expression = cc_parse_relational_expression(parser);
-    while (cc_at(parser, CC_TOKEN_EQUAL) || cc_at(parser, CC_TOKEN_NOT_EQUAL)) {
-        CCToken operator_token;
-        CCAstNode *right;
-
-        operator_token = cc_advance(parser);
-        right = cc_parse_relational_expression(parser);
-        if (expression == NULL || right == NULL) {
-            cc_free_ast(right);
-            return expression;
-        }
-
-        expression = cc_make_binary_expression(parser, expression, operator_token, right);
-    }
-
-    return expression;
+    return cc_parse_binary_level(parser, cc_parse_relational_expression, operators, CC_ARRAY_COUNT(operators));
 }
 
 static CCAstNode *cc_parse_bitwise_and_expression(CCParser *parser) {
-    CCAstNode *expression;
+    static const CCTokenKind operators[] = {CC_TOKEN_AMPERSAND};
 
-    expression = cc_parse_equality_expression(parser);
-    while (cc_at(parser, CC_TOKEN_AMPERSAND)) {
-        CCToken operator_token;
-        CCAstNode *right;
-
-        operator_token = cc_advance(parser);
-        right = cc_parse_equality_expression(parser);
-        if (expression == NULL || right == NULL) {
-            cc_free_ast(right);
-            return expression;
-        }
-
-        expression = cc_make_binary_expression(parser, expression, operator_token, right);
-    }
-
-    return expression;
+    return cc_parse_binary_level(parser, cc_parse_equality_expression, operators, CC_ARRAY_COUNT(operators));
 }
 
 static CCAstNode *cc_parse_bitwise_xor_expression(CCParser *parser) {
-    CCAstNode *expression;
+    static const CCTokenKind operators[] = {CC_TOKEN_CARET};
 
-    expression = cc_parse_bitwise_and_expression(parser);
-    while (cc_at(parser, CC_TOKEN_CARET)) {
-        CCToken operator_token;
-        CCAstNode *right;
-
-        operator_token = cc_advance(parser);
-        right = cc_parse_bitwise_and_expression(parser);
-        if (expression == NULL || right == NULL) {
-            cc_free_ast(right);
-            return expression;
-        }
-
-        expression = cc_make_binary_expression(parser, expression, operator_token, right);
-    }
-
-    return expression;
+    return cc_parse_binary_level(parser, cc_parse_bitwise_and_expression, operators, CC_ARRAY_COUNT(operators));
 }
 
 static CCAstNode *cc_parse_bitwise_or_expression(CCParser *parser) {
-    CCAstNode *expression;
+    static const CCTokenKind operators[] = {CC_TOKEN_PIPE};
 
-    expression = cc_parse_bitwise_xor_expression(parser);
-    while (cc_at(parser, CC_TOKEN_PIPE)) {
-        CCToken operator_token;
-        CCAstNode *right;
-
-        operator_token = cc_advance(parser);
-        right = cc_parse_bitwise_xor_expression(parser);
-        if (expression == NULL || right == NULL) {
-            cc_free_ast(right);
-            return expression;
-        }
-
-        expression = cc_make_binary_expression(parser, expression, operator_token, right);
-    }
-
-    return expression;
+    return cc_parse_binary_level(parser, cc_parse_bitwise_xor_expression, operators, CC_ARRAY_COUNT(operators));
 }
 
 static CCAstNode *cc_parse_logical_and_expression(CCParser *parser) {
-    CCAstNode *expression;
+    static const CCTokenKind operators[] = {CC_TOKEN_LOGICAL_AND};
 
-    expression = cc_parse_bitwise_or_expression(parser);
-    while (cc_at(parser, CC_TOKEN_LOGICAL_AND)) {
-        CCToken operator_token;
-        CCAstNode *right;
-
-        operator_token = cc_advance(parser);
-        right = cc_parse_bitwise_or_expression(parser);
-        if (expression == NULL || right == NULL) {
-            cc_free_ast(right);
-            return expression;
-        }
-
-        expression = cc_make_binary_expression(parser, expression, operator_token, right);
-    }
-
-    return expression;
+    return cc_parse_binary_level(parser, cc_parse_bitwise_or_expression, operators, CC_ARRAY_COUNT(operators));
 }
 
 static CCAstNode *cc_parse_logical_or_expression(CCParser *parser) {
-    CCAstNode *expression;
+    static const CCTokenKind operators[] = {CC_TOKEN_LOGICAL_OR};
 
-    expression = cc_parse_logical_and_expression(parser);
-    while (cc_at(parser, CC_TOKEN_LOGICAL_OR)) {
-        CCToken operator_token;
-        CCAstNode *right;
-
-        operator_token = cc_advance(parser);
-        right = cc_parse_logical_and_expression(parser);
-        if (expression == NULL || right == NULL) {
-            cc_free_ast(right);
-            return expression;
-        }
-
-        expression = cc_make_binary_expression(parser, expression, operator_token, right);
-    }
-
-    return expression;
+    return cc_parse_binary_level(parser, cc_parse_logical_and_expression, operators, CC_ARRAY_COUNT(operators));
 }
 
 static CCAstNode *cc_parse_conditional_expression(CCParser *parser) {
@@ -1700,7 +1591,7 @@ static CCAstNode *cc_parse_for_statement(CCParser *parser) {
     cc_expect(parser, CC_TOKEN_LPAREN, "expected '(' after 'for'");
 
     if (cc_token_begins_declaration_specifier(parser, 0)) {
-        cc_ast_add_child(node, cc_parse_declaration(parser));
+        cc_ast_add_child(node, cc_parse_declaration(parser, false));
     } else if (cc_match(parser, CC_TOKEN_SEMICOLON)) {
         cc_ast_add_child(node, cc_new_ast_node(CC_AST_EMPTY_STATEMENT, cc_previous_span(parser), NULL));
     } else {
@@ -1805,9 +1696,15 @@ static CCAstNode *cc_parse_statement_body(CCParser *parser) {
     }
 }
 
-static CCAstNode *cc_parse_declaration(CCParser *parser) {
+/* A declaration at file scope may instead be a preprocessor line or the
+ * head of a function definition; block scope has neither. */
+static CCAstNode *cc_parse_declaration(CCParser *parser, bool file_scope) {
     CCParsedSpecifiers specifiers;
     CCParsedDeclarator declarator;
+
+    if (file_scope && cc_at(parser, CC_TOKEN_HASH) && cc_current_token(parser)->span.column == 1) {
+        return cc_parse_preprocessor_line(parser);
+    }
 
     specifiers = cc_parse_declaration_specifiers(parser, true);
     if (!specifiers.has_any) {
@@ -1828,6 +1725,10 @@ static CCAstNode *cc_parse_declaration(CCParser *parser) {
     if (declarator.node == NULL) {
         cc_free_ast(specifiers.node);
         return NULL;
+    }
+
+    if (file_scope && cc_at(parser, CC_TOKEN_LBRACE) && declarator.is_function) {
+        return cc_parse_function_definition(parser, specifiers, declarator.node);
     }
 
     return cc_parse_declaration_from_parts(parser, specifiers, declarator.node);
@@ -1873,42 +1774,6 @@ static CCAstNode *cc_parse_function_definition(
     return node;
 }
 
-static CCAstNode *cc_parse_external_declaration(CCParser *parser) {
-    CCParsedSpecifiers specifiers;
-    CCParsedDeclarator declarator;
-
-    if (cc_at(parser, CC_TOKEN_HASH) && cc_current_token(parser)->span.column == 1) {
-        return cc_parse_preprocessor_line(parser);
-    }
-
-    specifiers = cc_parse_declaration_specifiers(parser, true);
-    if (!specifiers.has_any) {
-        cc_free_ast(specifiers.node);
-        return NULL;
-    }
-
-    if (cc_match(parser, CC_TOKEN_SEMICOLON)) {
-        CCAstNode *declaration;
-
-        declaration = cc_new_ast_node(CC_AST_DECLARATION, specifiers.node->span, NULL);
-        cc_ast_add_child(declaration, specifiers.node);
-        declaration->span = cc_span_from_start_to_previous(parser, specifiers.node->span);
-        return declaration;
-    }
-
-    declarator = cc_parse_declarator(parser, false);
-    if (declarator.node == NULL) {
-        cc_free_ast(specifiers.node);
-        return NULL;
-    }
-
-    if (cc_at(parser, CC_TOKEN_LBRACE) && declarator.is_function) {
-        return cc_parse_function_definition(parser, specifiers, declarator.node);
-    }
-
-    return cc_parse_declaration_from_parts(parser, specifiers, declarator.node);
-}
-
 void cc_parse_translation_unit(const CCLexResult *lex_result, CCParseResult *result) {
     CCParser parser;
     CCAstNode *root;
@@ -1923,7 +1788,7 @@ void cc_parse_translation_unit(const CCLexResult *lex_result, CCParseResult *res
     while (!cc_at(&parser, CC_TOKEN_EOF)) {
         CCAstNode *child;
 
-        child = cc_parse_external_declaration(&parser);
+        child = cc_parse_declaration(&parser, true);
         if (child == NULL) {
             cc_synchronize_to_semicolon_or_brace(&parser);
             if (!cc_at(&parser, CC_TOKEN_EOF) && cc_at(&parser, CC_TOKEN_RBRACE)) {
@@ -1948,18 +1813,8 @@ void cc_parse_translation_unit(const CCLexResult *lex_result, CCParseResult *res
 }
 
 void cc_parse_result_free(CCParseResult *result) {
-    size_t index;
-
     cc_free_ast(result->translation_unit);
     result->translation_unit = NULL;
 
-    for (index = 0; index < result->diagnostics.count; index++) {
-        free(result->diagnostics.items[index].path);
-        free(result->diagnostics.items[index].message);
-    }
-
-    free(result->diagnostics.items);
-    result->diagnostics.items = NULL;
-    result->diagnostics.count = 0;
-    result->diagnostics.capacity = 0;
+    cc_diagnostic_buffer_free(&result->diagnostics);
 }

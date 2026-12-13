@@ -145,69 +145,21 @@ typedef struct {
     size_t switch_record_capacity;
 } CCSemaContext;
 
-static const CCSemaType cc_invalid_type = {
-    .kind = CC_SEMA_TYPE_INVALID,
-    .base = NULL,
-    .parameters = NULL,
-    .parameter_count = 0,
-    .variadic = false,
-};
+static const CCSemaType cc_invalid_type = { .kind = CC_SEMA_TYPE_INVALID };
 
-static const CCSemaType cc_void_type = {
-    .kind = CC_SEMA_TYPE_VOID,
-    .base = NULL,
-    .parameters = NULL,
-    .parameter_count = 0,
-    .variadic = false,
-};
+static const CCSemaType cc_void_type = { .kind = CC_SEMA_TYPE_VOID };
 
-static const CCSemaType cc_bool_type = {
-    .kind = CC_SEMA_TYPE_BOOL,
-    .base = NULL,
-    .parameters = NULL,
-    .parameter_count = 0,
-    .variadic = false,
-};
+static const CCSemaType cc_bool_type = { .kind = CC_SEMA_TYPE_BOOL };
 
-static const CCSemaType cc_char_type = {
-    .kind = CC_SEMA_TYPE_CHAR,
-    .base = NULL,
-    .parameters = NULL,
-    .parameter_count = 0,
-    .variadic = false,
-};
+static const CCSemaType cc_char_type = { .kind = CC_SEMA_TYPE_CHAR };
 
-static const CCSemaType cc_int_type = {
-    .kind = CC_SEMA_TYPE_INT,
-    .base = NULL,
-    .parameters = NULL,
-    .parameter_count = 0,
-    .variadic = false,
-};
+static const CCSemaType cc_int_type = { .kind = CC_SEMA_TYPE_INT };
 
-static const CCSemaType cc_long_type = {
-    .kind = CC_SEMA_TYPE_LONG,
-    .base = NULL,
-    .parameters = NULL,
-    .parameter_count = 0,
-    .variadic = false,
-};
+static const CCSemaType cc_long_type = { .kind = CC_SEMA_TYPE_LONG };
 
-static const CCSemaType cc_float_type = {
-    .kind = CC_SEMA_TYPE_FLOAT,
-    .base = NULL,
-    .parameters = NULL,
-    .parameter_count = 0,
-    .variadic = false,
-};
+static const CCSemaType cc_float_type = { .kind = CC_SEMA_TYPE_FLOAT };
 
-static const CCSemaType cc_double_type = {
-    .kind = CC_SEMA_TYPE_DOUBLE,
-    .base = NULL,
-    .parameters = NULL,
-    .parameter_count = 0,
-    .variadic = false,
-};
+static const CCSemaType cc_double_type = { .kind = CC_SEMA_TYPE_DOUBLE };
 
 static bool cc_type_equal(const CCSemaType *left, const CCSemaType *right);
 
@@ -418,11 +370,6 @@ static const CCSymbol *cc_symbol_table_find_const(const CCSymbolTable *table, co
     return &table->items[position];
 }
 
-/* The caller writes through the result. */
-static CCSymbol *cc_symbol_table_find(CCSymbolTable *table, const char *name) {
-    return (CCSymbol *)cc_symbol_table_find_const(table, name);
-}
-
 static void cc_symbol_table_free(CCSymbolTable *table) {
     size_t index;
 
@@ -461,11 +408,6 @@ static const CCTagSymbol *cc_tag_table_find_const(const CCTagTable *table, const
     }
 
     return &table->items[position];
-}
-
-/* The caller writes through the result. */
-static CCTagSymbol *cc_tag_table_find(CCTagTable *table, const char *name) {
-    return (CCTagSymbol *)cc_tag_table_find_const(table, name);
 }
 
 static void cc_tag_table_free(CCTagTable *table) {
@@ -547,7 +489,7 @@ static CCTagSymbol *cc_add_tag_to_current_scope(
         return NULL;
     }
 
-    existing = cc_tag_table_find(&scope->tags, name);
+    existing = (CCTagSymbol *)cc_tag_table_find_const(&scope->tags, name);
     if (existing != NULL) {
         existing->type = type;
         existing->span = span;
@@ -985,38 +927,11 @@ static bool cc_types_castable(const CCSemaType *target, const CCSemaType *value)
 }
 
 static const CCAstNode *cc_find_parameter_list(const CCAstNode *declarator) {
-    size_t index;
-
-    if (declarator == NULL) {
-        return NULL;
-    }
-
-    for (index = 0; index < declarator->child_count; index++) {
-        const CCAstNode *child;
-
-        child = declarator->children[index];
-        if (child->kind == CC_AST_PARAMETER_LIST) {
-            return child;
-        }
-    }
-
-    return NULL;
+    return cc_ast_find_child(declarator, CC_AST_PARAMETER_LIST);
 }
 
 static const CCAstNode *cc_find_specifier_list(const CCAstNode *node) {
-    size_t index;
-
-    if (node == NULL) {
-        return NULL;
-    }
-
-    for (index = 0; index < node->child_count; index++) {
-        if (node->children[index]->kind == CC_AST_DECLARATION_SPECIFIERS) {
-            return node->children[index];
-        }
-    }
-
-    return NULL;
+    return cc_ast_find_child(node, CC_AST_DECLARATION_SPECIFIERS);
 }
 
 
@@ -1426,18 +1341,9 @@ static const CCSemaType *cc_type_from_parameter(CCSemaContext *context, const CC
     const CCAstNode *specifiers;
     const CCAstNode *declarator;
     const CCSemaType *base_type;
-    size_t index;
 
-    specifiers = NULL;
-    declarator = NULL;
-
-    for (index = 0; index < parameter->child_count; index++) {
-        if (parameter->children[index]->kind == CC_AST_DECLARATION_SPECIFIERS) {
-            specifiers = parameter->children[index];
-        } else if (parameter->children[index]->kind == CC_AST_DECLARATOR) {
-            declarator = parameter->children[index];
-        }
-    }
+    specifiers = cc_ast_find_child(parameter, CC_AST_DECLARATION_SPECIFIERS);
+    declarator = cc_ast_find_child(parameter, CC_AST_DECLARATOR);
 
     base_type = cc_type_from_specifiers(context, specifiers);
     base_type = cc_apply_declarator_type(context, declarator, base_type);
@@ -1495,7 +1401,7 @@ static CCSymbol *cc_add_symbol_to_current_scope(
         return NULL;
     }
 
-    existing = cc_symbol_table_find(&scope->symbols, name);
+    existing = (CCSymbol *)cc_symbol_table_find_const(&scope->symbols, name);
     if (existing != NULL) {
         if (existing->kind != kind) {
             cc_add_diagnostic(
@@ -1601,6 +1507,23 @@ static CCSemaExpr cc_make_expr(const CCSemaType *type, bool is_lvalue) {
     return expr;
 }
 
+/* True when text is one of the operator spellings in items. */
+static bool cc_text_in_list(const char *text, const char *const *items, size_t count) {
+    size_t index;
+
+    if (text == NULL) {
+        return false;
+    }
+
+    for (index = 0; index < count; index++) {
+        if (strcmp(text, items[index]) == 0) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 static bool cc_is_assignment_operator(const char *text) {
     static const char *const operators[] = {
         "=",
@@ -1615,19 +1538,8 @@ static bool cc_is_assignment_operator(const char *text) {
         "^=",
         "|=",
     };
-    size_t index;
 
-    if (text == NULL) {
-        return false;
-    }
-
-    for (index = 0; index < CC_ARRAY_COUNT(operators); index++) {
-        if (strcmp(text, operators[index]) == 0) {
-            return true;
-        }
-    }
-
-    return false;
+    return cc_text_in_list(text, operators, CC_ARRAY_COUNT(operators));
 }
 
 static bool cc_is_comparison_operator(const char *text) {
@@ -1639,19 +1551,8 @@ static bool cc_is_comparison_operator(const char *text) {
         "==",
         "!=",
     };
-    size_t index;
 
-    if (text == NULL) {
-        return false;
-    }
-
-    for (index = 0; index < CC_ARRAY_COUNT(operators); index++) {
-        if (strcmp(text, operators[index]) == 0) {
-            return true;
-        }
-    }
-
-    return false;
+    return cc_text_in_list(text, operators, CC_ARRAY_COUNT(operators));
 }
 
 static bool cc_is_bitwise_operator(const char *text) {
@@ -1663,19 +1564,8 @@ static bool cc_is_bitwise_operator(const char *text) {
         ">>",
         "%",
     };
-    size_t index;
 
-    if (text == NULL) {
-        return false;
-    }
-
-    for (index = 0; index < CC_ARRAY_COUNT(operators); index++) {
-        if (strcmp(text, operators[index]) == 0) {
-            return true;
-        }
-    }
-
-    return false;
+    return cc_text_in_list(text, operators, CC_ARRAY_COUNT(operators));
 }
 
 static bool cc_is_arithmetic_operator(const char *text) {
@@ -1685,19 +1575,8 @@ static bool cc_is_arithmetic_operator(const char *text) {
         "*",
         "/",
     };
-    size_t index;
 
-    if (text == NULL) {
-        return false;
-    }
-
-    for (index = 0; index < CC_ARRAY_COUNT(operators); index++) {
-        if (strcmp(text, operators[index]) == 0) {
-            return true;
-        }
-    }
-
-    return false;
+    return cc_text_in_list(text, operators, CC_ARRAY_COUNT(operators));
 }
 
 static const CCSemaType *cc_literal_type(CCSemaContext *context, const char *text) {
@@ -2211,20 +2090,13 @@ static void cc_register_parameter_symbols(CCSemaContext *context, const CCAstNod
         const CCAstNode *declarator;
         const CCSemaType *type;
         bool was_added;
-        size_t child_index;
 
         parameter = parameter_list->children[index];
         if (parameter->kind != CC_AST_PARAMETER || parameter->text != NULL) {
             continue;
         }
 
-        declarator = NULL;
-        for (child_index = 0; child_index < parameter->child_count; child_index++) {
-            if (parameter->children[child_index]->kind == CC_AST_DECLARATOR) {
-                declarator = parameter->children[child_index];
-                break;
-            }
-        }
+        declarator = cc_ast_find_child(parameter, CC_AST_DECLARATOR);
 
         if (declarator == NULL || declarator->text == NULL || declarator->text[0] == '\0') {
             continue;
@@ -2241,10 +2113,6 @@ static void cc_register_parameter_symbols(CCSemaContext *context, const CCAstNod
             &was_added
         );
     }
-}
-
-static bool cc_visit_compound_statement(CCSemaContext *context, const CCAstNode *statement) {
-    return cc_visit_compound_statement_with_scope(context, statement, true);
 }
 
 static bool cc_visit_compound_statement_with_scope(CCSemaContext *context, const CCAstNode *statement, bool push_scope) {
@@ -2280,7 +2148,7 @@ static bool cc_visit_statement(CCSemaContext *context, const CCAstNode *statemen
 
     switch (statement->kind) {
         case CC_AST_COMPOUND_STATEMENT:
-            return cc_visit_compound_statement(context, statement);
+            return cc_visit_compound_statement_with_scope(context, statement, true);
         case CC_AST_DECLARATION:
             cc_visit_declaration(context, statement, false);
             return false;
@@ -2755,17 +2623,7 @@ void cc_sema_check_translation_unit(const CCParseResult *parse_result, CCSemaRes
 }
 
 void cc_sema_result_free(CCSemaResult *result) {
-    size_t index;
-
-    for (index = 0; index < result->diagnostics.count; index++) {
-        free(result->diagnostics.items[index].path);
-        free(result->diagnostics.items[index].message);
-    }
-
-    free(result->diagnostics.items);
-    result->diagnostics.items = NULL;
-    result->diagnostics.count = 0;
-    result->diagnostics.capacity = 0;
+    cc_diagnostic_buffer_free(&result->diagnostics);
     result->function_count = 0;
     result->global_count = 0;
     result->typedef_count = 0;

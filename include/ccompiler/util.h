@@ -15,6 +15,9 @@ typedef struct {
 void cc_builder_append_range(CCStringBuilder *builder, const char *text, size_t length);
 void cc_builder_append_cstring(CCStringBuilder *builder, const char *text);
 void cc_builder_append_char(CCStringBuilder *builder, char ch);
+/* Appends formatted text, growing the builder when the result does not fit
+ * the stack buffer. Returns false when the format itself fails. */
+bool cc_builder_append_vformat(CCStringBuilder *builder, const char *format, va_list args);
 char *cc_builder_take_string(CCStringBuilder *builder);
 
 typedef struct {
