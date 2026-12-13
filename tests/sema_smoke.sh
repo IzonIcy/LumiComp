@@ -412,3 +412,6 @@ expect_failure "$ROOT_DIR/tests/struct_usage_fail.c"
 
 expect_success "$ROOT_DIR/tests/cast_ok.c"
 expect_failure "$ROOT_DIR/tests/cast_fail.c"
+
+expect_failure "$ROOT_DIR/tests/sizeof_void_fail.c"
+expect_output_contains "sizeof requires a complete object type"

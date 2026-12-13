@@ -466,6 +466,12 @@ CCConstValue cc_eval_const_integer_expr(const CCAstNode *node) {
         return cc_invalid_const_value();
     }
 
+    /* Sema records the byte count a sizeof expression folds to; the size is a
+     * long constant, so every consumer of the integer fold sees it. */
+    if (node->sizeof_value_known) {
+        return cc_make_const_value((long long)node->sizeof_value, false);
+    }
+
     switch (node->kind) {
         case CC_AST_LITERAL:
             if (node->text == NULL) {

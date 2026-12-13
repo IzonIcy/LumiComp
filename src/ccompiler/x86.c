@@ -2623,7 +2623,7 @@ static void cc_asm_emit_assignment(CCAsmContext *context, CCAsmSlice lhs, CCAsmS
 
     if (cc_asm_slice_equals(word, "size_of") || cc_asm_slice_equals(word, "kw_sizeof")
         || cc_asm_slice_equals(word, "alignof") || cc_asm_slice_equals(word, "kw__Alignof")) {
-        cc_asm_error(context, "x86-64 backend does not support sizeof/alignof expressions yet");
+        cc_asm_error(context, "x86-64 backend received an unevaluated sizeof or alignof expression");
         return;
     }
 

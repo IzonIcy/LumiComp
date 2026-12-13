@@ -107,3 +107,12 @@ void cc_ast_print(FILE *out, const CCAstNode *node, unsigned indent) {
         cc_ast_print(out, node->children[index], indent + 2);
     }
 }
+
+void cc_ast_set_sizeof_value(CCAstNode *node, size_t value) {
+    if (node == NULL) {
+        return;
+    }
+
+    node->sizeof_value_known = true;
+    node->sizeof_value = value;
+}

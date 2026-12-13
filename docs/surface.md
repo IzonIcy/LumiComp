@@ -19,7 +19,10 @@ fails when the sources advertise a gap with no row here.
 | bit-field declarations | `tests/surface/bit_field.c` | expected ';' after declaration |
 | flexible array members | `tests/surface/flexible_array_member.c` | x86-64 backend does not support struct member access yet |
 | struct member access | `tests/surface/struct_member.c` | x86-64 backend does not support struct member access yet |
-| sizeof of a struct object | `tests/surface/struct_object.c` | x86-64 backend does not support sizeof/alignof expressions yet |
+| sizeof of a struct object | `tests/surface/struct_object.c` | sizeof of a struct or union type is not supported yet |
+| sizeof of an incomplete type | `tests/surface/sizeof_incomplete.c` | sizeof requires a complete object type |
+| sizeof of a string literal | `tests/surface/sizeof_string_literal.c` | sizeof of a string literal is not supported yet |
+| alignof expressions | `tests/surface/alignof.c` | alignof is not supported yet |
 | struct parameters by value | `tests/surface/struct_parameter.c` | x86-64 backend does not support struct parameters by value yet |
 | casts to single precision | `tests/surface/cast_to_float.c` | x86-64 backend does not support single precision floats yet |
 | local objects over the frame limit | `tests/surface/frame_object.c` | over the 2048 byte frame limit |
@@ -27,5 +30,6 @@ fails when the sources advertise a gap with no row here.
 | system include search paths | `tests/surface/implicit_system_include.c` | unable to open include 'stdio.h' |
 | pointer arithmetic on an incomplete type | `tests/surface/incomplete_pointer_offset.c` | cannot offset a pointer to an incomplete type |
 
-Accepted, unlike the rows above: `float` objects and float literals work, and a
-cast to `float` is what the backend refuses.
+Accepted, unlike the rows above: `float` objects and float literals work, a
+cast to `float` is what the backend refuses, and sizeof of a scalar, a pointer,
+or an array object folds to a long constant.

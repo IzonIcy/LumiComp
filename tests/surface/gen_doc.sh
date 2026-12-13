@@ -45,8 +45,9 @@ HEADER
 
     cat <<'FOOTER'
 
-Accepted, unlike the rows above: `float` objects and float literals work, and a
-cast to `float` is what the backend refuses.
+Accepted, unlike the rows above: `float` objects and float literals work, a
+cast to `float` is what the backend refuses, and sizeof of a scalar, a pointer,
+or an array object folds to a long constant.
 FOOTER
 }
 
