@@ -42,6 +42,10 @@ void cc_diagnostic_buffer_vadd(
     va_list args
 );
 
+/* Frees what the buffer owns and leaves it empty. Freeing a zeroed buffer is
+ * safe. */
+void cc_diagnostic_buffer_free(CCDiagnosticBuffer *buffer);
+
 void cc_print_diagnostics(
     FILE *out,
     const CCSourceView *source,

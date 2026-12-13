@@ -2755,17 +2755,7 @@ void cc_sema_check_translation_unit(const CCParseResult *parse_result, CCSemaRes
 }
 
 void cc_sema_result_free(CCSemaResult *result) {
-    size_t index;
-
-    for (index = 0; index < result->diagnostics.count; index++) {
-        free(result->diagnostics.items[index].path);
-        free(result->diagnostics.items[index].message);
-    }
-
-    free(result->diagnostics.items);
-    result->diagnostics.items = NULL;
-    result->diagnostics.count = 0;
-    result->diagnostics.capacity = 0;
+    cc_diagnostic_buffer_free(&result->diagnostics);
     result->function_count = 0;
     result->global_count = 0;
     result->typedef_count = 0;

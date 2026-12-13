@@ -1724,17 +1724,7 @@ void cc_codegen_translation_unit(const CCParseResult *parse_result, CCCodegenRes
 }
 
 void cc_codegen_result_free(CCCodegenResult *result) {
-    size_t index;
-
-    for (index = 0; index < result->diagnostics.count; index++) {
-        free(result->diagnostics.items[index].path);
-        free(result->diagnostics.items[index].message);
-    }
-
-    free(result->diagnostics.items);
-    result->diagnostics.items = NULL;
-    result->diagnostics.count = 0;
-    result->diagnostics.capacity = 0;
+    cc_diagnostic_buffer_free(&result->diagnostics);
 
     free(result->text);
     result->text = NULL;

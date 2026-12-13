@@ -1636,17 +1636,7 @@ void cc_preprocess_file(const char *path, CCPreprocessResult *result) {
 }
 
 void cc_preprocess_result_free(CCPreprocessResult *result) {
-    size_t index;
-
-    for (index = 0; index < result->diagnostics.count; index++) {
-        free(result->diagnostics.items[index].path);
-        free(result->diagnostics.items[index].message);
-    }
-
-    free(result->diagnostics.items);
-    result->diagnostics.items = NULL;
-    result->diagnostics.count = 0;
-    result->diagnostics.capacity = 0;
+    cc_diagnostic_buffer_free(&result->diagnostics);
 
     free(result->text);
     result->text = NULL;

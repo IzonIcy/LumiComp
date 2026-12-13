@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static const char *cc_source_path(const CCSourceView *source) {
@@ -159,4 +160,16 @@ void cc_diagnostic_buffer_vadd(
     }
 
     cc_append_diagnostic(buffer, span, path, cc_format_message(format, args));
+}
+
+void cc_diagnostic_buffer_free(CCDiagnosticBuffer *buffer) {
+    size_t index;
+
+    for (index = 0; index < buffer->count; index++) {
+        free(buffer->items[index].path);
+        free(buffer->items[index].message);
+    }
+
+    free(buffer->items);
+    memset(buffer, 0, sizeof(*buffer));
 }

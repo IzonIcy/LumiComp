@@ -1948,18 +1948,8 @@ void cc_parse_translation_unit(const CCLexResult *lex_result, CCParseResult *res
 }
 
 void cc_parse_result_free(CCParseResult *result) {
-    size_t index;
-
     cc_free_ast(result->translation_unit);
     result->translation_unit = NULL;
 
-    for (index = 0; index < result->diagnostics.count; index++) {
-        free(result->diagnostics.items[index].path);
-        free(result->diagnostics.items[index].message);
-    }
-
-    free(result->diagnostics.items);
-    result->diagnostics.items = NULL;
-    result->diagnostics.count = 0;
-    result->diagnostics.capacity = 0;
+    cc_diagnostic_buffer_free(&result->diagnostics);
 }

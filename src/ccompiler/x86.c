@@ -3787,17 +3787,7 @@ void cc_x86_translation_unit(const CCParseResult *parse_result, const char *ir_t
 }
 
 void cc_x86_result_free(CCX86Result *result) {
-    size_t index;
-
-    for (index = 0; index < result->diagnostics.count; index++) {
-        free(result->diagnostics.items[index].path);
-        free(result->diagnostics.items[index].message);
-    }
-
-    free(result->diagnostics.items);
-    result->diagnostics.items = NULL;
-    result->diagnostics.count = 0;
-    result->diagnostics.capacity = 0;
+    cc_diagnostic_buffer_free(&result->diagnostics);
 
     free(result->text);
     result->text = NULL;
