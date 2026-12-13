@@ -1601,6 +1601,23 @@ static CCSemaExpr cc_make_expr(const CCSemaType *type, bool is_lvalue) {
     return expr;
 }
 
+/* True when text is one of the operator spellings in items. */
+static bool cc_text_in_list(const char *text, const char *const *items, size_t count) {
+    size_t index;
+
+    if (text == NULL) {
+        return false;
+    }
+
+    for (index = 0; index < count; index++) {
+        if (strcmp(text, items[index]) == 0) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 static bool cc_is_assignment_operator(const char *text) {
     static const char *const operators[] = {
         "=",
@@ -1615,19 +1632,8 @@ static bool cc_is_assignment_operator(const char *text) {
         "^=",
         "|=",
     };
-    size_t index;
 
-    if (text == NULL) {
-        return false;
-    }
-
-    for (index = 0; index < CC_ARRAY_COUNT(operators); index++) {
-        if (strcmp(text, operators[index]) == 0) {
-            return true;
-        }
-    }
-
-    return false;
+    return cc_text_in_list(text, operators, CC_ARRAY_COUNT(operators));
 }
 
 static bool cc_is_comparison_operator(const char *text) {
@@ -1639,19 +1645,8 @@ static bool cc_is_comparison_operator(const char *text) {
         "==",
         "!=",
     };
-    size_t index;
 
-    if (text == NULL) {
-        return false;
-    }
-
-    for (index = 0; index < CC_ARRAY_COUNT(operators); index++) {
-        if (strcmp(text, operators[index]) == 0) {
-            return true;
-        }
-    }
-
-    return false;
+    return cc_text_in_list(text, operators, CC_ARRAY_COUNT(operators));
 }
 
 static bool cc_is_bitwise_operator(const char *text) {
@@ -1663,19 +1658,8 @@ static bool cc_is_bitwise_operator(const char *text) {
         ">>",
         "%",
     };
-    size_t index;
 
-    if (text == NULL) {
-        return false;
-    }
-
-    for (index = 0; index < CC_ARRAY_COUNT(operators); index++) {
-        if (strcmp(text, operators[index]) == 0) {
-            return true;
-        }
-    }
-
-    return false;
+    return cc_text_in_list(text, operators, CC_ARRAY_COUNT(operators));
 }
 
 static bool cc_is_arithmetic_operator(const char *text) {
@@ -1685,19 +1669,8 @@ static bool cc_is_arithmetic_operator(const char *text) {
         "*",
         "/",
     };
-    size_t index;
 
-    if (text == NULL) {
-        return false;
-    }
-
-    for (index = 0; index < CC_ARRAY_COUNT(operators); index++) {
-        if (strcmp(text, operators[index]) == 0) {
-            return true;
-        }
-    }
-
-    return false;
+    return cc_text_in_list(text, operators, CC_ARRAY_COUNT(operators));
 }
 
 static const CCSemaType *cc_literal_type(CCSemaContext *context, const char *text) {
