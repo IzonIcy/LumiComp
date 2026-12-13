@@ -24,3 +24,4 @@
 10	fixed	A pointer to an incomplete type cannot be offset and is refused with a located diagnostic.	tests/surface/incomplete_pointer_offset.c
 11	fixed	A store to a global writes the global object and never takes a stack slot.	global_store_frame
 12	fixed	A repeated file-scope declaration of the same object is one definition, not two, and does not reach the assembler as a duplicate symbol.	tentative_definition
+13	holds	sizeof yields the byte size of its operand type as a long constant, and an expression operand is never evaluated.	sizeof_shapes
