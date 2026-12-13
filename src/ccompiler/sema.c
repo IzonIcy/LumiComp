@@ -2,8 +2,10 @@
 #include "ccompiler/string_index.h"
 #include "ccompiler/util.h"
 
+#include <limits.h>
 #include <stdarg.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,6 +18,10 @@
  * rather than truncated or spilled into a register the callee never gets. */
 #define CC_MAX_INTEGER_ARGUMENTS 6
 #define CC_MAX_FLOAT_ARGUMENTS 8
+
+/* Mirror of the backend's array limit. A type with more dimensions is refused
+ * there, so sizeof only needs enough room to describe what can be lowered. */
+#define CC_SEMA_MAX_ARRAY_DIMENSIONS 4
 
 typedef enum {
     CC_SEMA_TYPE_INVALID,
@@ -62,12 +68,26 @@ typedef enum {
     CC_SYMBOL_TYPEDEF
 } CCSymbolKind;
 
+/* The byte size of an array object, kept beside its decayed pointer type. An
+ * array declaration becomes a pointer in this type model, so the whole object's
+ * size lives with the symbol instead of in the type. */
+typedef struct {
+    bool is_array;
+    bool bytes_known;
+    bool element_is_record;
+    size_t bytes;
+    size_t element_size;
+    size_t dims[CC_SEMA_MAX_ARRAY_DIMENSIONS];
+    size_t dim_count;
+} CCSemaObjectSize;
+
 typedef struct {
     char *name;
     CCSymbolKind kind;
     const CCSemaType *type;
     CCSpan span;
     bool defined;
+    CCSemaObjectSize object_size;
 } CCSymbol;
 
 typedef struct {
@@ -101,6 +121,7 @@ typedef struct {
     const CCSemaType *type;
     bool is_lvalue;
     bool ok;
+    CCSemaObjectSize object_size;
 } CCSemaExpr;
 
 typedef struct {
@@ -1485,6 +1506,7 @@ static CCSymbol *cc_add_symbol_to_current_scope(
     symbol->type = type;
     symbol->span = span;
     symbol->defined = defined;
+    memset(&symbol->object_size, 0, sizeof(symbol->object_size));
     *was_added = true;
     return symbol;
 }
@@ -1495,6 +1517,7 @@ static CCSemaExpr cc_invalid_expr(void) {
     expr.type = &cc_invalid_type;
     expr.is_lvalue = false;
     expr.ok = false;
+    memset(&expr.object_size, 0, sizeof(expr.object_size));
     return expr;
 }
 
@@ -1504,6 +1527,7 @@ static CCSemaExpr cc_make_expr(const CCSemaType *type, bool is_lvalue) {
     expr.type = type;
     expr.is_lvalue = is_lvalue;
     expr.ok = true;
+    memset(&expr.object_size, 0, sizeof(expr.object_size));
     return expr;
 }
 
@@ -1611,6 +1635,7 @@ static CCSemaExpr cc_analyze_expression(CCSemaContext *context, const CCAstNode 
 
 static CCSemaExpr cc_analyze_identifier(CCSemaContext *context, const CCAstNode *node) {
     const CCSymbol *symbol;
+    CCSemaExpr expr;
 
     if (node->text == NULL) {
         return cc_invalid_expr();
@@ -1627,7 +1652,309 @@ static CCSemaExpr cc_analyze_identifier(CCSemaContext *context, const CCAstNode 
         return cc_invalid_expr();
     }
 
-    return cc_make_expr(symbol->type, symbol->kind == CC_SYMBOL_OBJECT);
+    expr = cc_make_expr(symbol->type, symbol->kind == CC_SYMBOL_OBJECT);
+    if (symbol->kind == CC_SYMBOL_OBJECT) {
+        expr.object_size = symbol->object_size;
+    }
+    return expr;
+}
+
+/* A declarator's array dimensions as semantic analysis sees them. The type
+ * model decays an array to a pointer, so the dimensions and the object's byte
+ * count are kept here and attached to the symbol instead. */
+typedef struct {
+    size_t dims[CC_SEMA_MAX_ARRAY_DIMENSIONS];
+    size_t dim_count;
+    size_t pointer_count;
+    bool is_array;
+    bool dimensions_known;
+    bool too_many_dims;
+} CCSemaDeclaratorShape;
+
+static void cc_collect_declarator_shape(const CCAstNode *declarator, CCSemaDeclaratorShape *shape) {
+    size_t index;
+
+    if (declarator == NULL) {
+        return;
+    }
+
+    for (index = 0; index < declarator->child_count; index++) {
+        const CCAstNode *child;
+
+        child = declarator->children[index];
+        if (child->kind == CC_AST_POINTER) {
+            shape->pointer_count++;
+        } else if (child->kind == CC_AST_ARRAY_DECLARATOR) {
+            const CCAstNode *size;
+            CCConstValue folded;
+
+            shape->is_array = true;
+            size = child->child_count > 0 ? child->children[0] : NULL;
+            folded = cc_eval_const_integer_expr(size);
+            if (!folded.ok || folded.value <= 0) {
+                shape->dimensions_known = false;
+                continue;
+            }
+            if (shape->dim_count >= CC_SEMA_MAX_ARRAY_DIMENSIONS) {
+                shape->too_many_dims = true;
+                continue;
+            }
+            shape->dims[shape->dim_count] = (size_t)folded.value;
+            shape->dim_count++;
+        } else if (child->kind == CC_AST_DECLARATOR) {
+            cc_collect_declarator_shape(child, shape);
+        }
+    }
+}
+
+static bool cc_array_byte_count(const CCSemaDeclaratorShape *shape, size_t element_size, size_t *bytes) {
+    size_t total;
+    size_t index;
+
+    total = element_size;
+    for (index = 0; index < shape->dim_count; index++) {
+        size_t dimension;
+
+        dimension = shape->dims[index];
+        if (dimension != 0 && total > SIZE_MAX / dimension) {
+            return false;
+        }
+        total *= dimension;
+    }
+
+    *bytes = total;
+    return true;
+}
+
+static CCSemaObjectSize cc_object_size(const CCSemaType *element_type, const CCAstNode *declarator) {
+    CCSemaObjectSize result;
+    CCSemaDeclaratorShape shape;
+    size_t element_size;
+    size_t alignment;
+    size_t bytes;
+
+    memset(&result, 0, sizeof(result));
+    memset(&shape, 0, sizeof(shape));
+    shape.dimensions_known = true;
+    cc_collect_declarator_shape(declarator, &shape);
+    if (!shape.is_array) {
+        return result;
+    }
+
+    result.is_array = true;
+    result.element_is_record = element_type != NULL && element_type->kind == CC_SEMA_TYPE_RECORD;
+    if (shape.dim_count == 0 || !shape.dimensions_known || shape.too_many_dims || shape.pointer_count > 0) {
+        return result;
+    }
+    if (!cc_type_size_and_alignment(element_type, &element_size, &alignment)) {
+        return result;
+    }
+
+    result.element_size = element_size;
+    result.dim_count = shape.dim_count;
+    memcpy(result.dims, shape.dims, shape.dim_count * sizeof(result.dims[0]));
+
+    /* A record element makes the object an array of a type this compiler does
+     * not yet allow in sizeof, but the shape is still needed to shift a
+     * subscript one dimension. */
+    if (result.element_is_record) {
+        return result;
+    }
+    if (!cc_array_byte_count(&shape, element_size, &bytes)) {
+        return result;
+    }
+
+    result.bytes = bytes;
+    result.bytes_known = true;
+    return result;
+}
+
+/* One subscript or dereference consumes the outermost dimension of an array
+ * value. A one-dimensional array yields its element, which the caller takes
+ * from the decayed pointer type. */
+static CCSemaObjectSize cc_subarray_object_size(const CCSemaObjectSize *base) {
+    CCSemaObjectSize result;
+    CCSemaDeclaratorShape shape;
+    size_t bytes;
+    size_t index;
+
+    memset(&result, 0, sizeof(result));
+    if (!base->is_array || base->dim_count <= 1) {
+        return result;
+    }
+
+    result.is_array = true;
+    result.element_is_record = base->element_is_record;
+    result.element_size = base->element_size;
+    result.dim_count = base->dim_count - 1;
+    for (index = 0; index < result.dim_count; index++) {
+        result.dims[index] = base->dims[index + 1];
+    }
+
+    if (!base->bytes_known) {
+        return result;
+    }
+
+    memset(&shape, 0, sizeof(shape));
+    shape.dimensions_known = true;
+    shape.dim_count = result.dim_count;
+    memcpy(shape.dims, result.dims, result.dim_count * sizeof(shape.dims[0]));
+    if (cc_array_byte_count(&shape, result.element_size, &bytes)) {
+        result.bytes = bytes;
+        result.bytes_known = true;
+    }
+    return result;
+}
+
+static bool cc_sizeof_type_name(CCSemaContext *context, CCSpan span, const CCAstNode *type_name, size_t *value) {
+    const CCAstNode *specifiers;
+    const CCAstNode *declarator;
+    const CCSemaType *element_type;
+    const CCSemaType *type;
+    CCSemaDeclaratorShape shape;
+    size_t size;
+    size_t alignment;
+
+    memset(&shape, 0, sizeof(shape));
+    shape.dimensions_known = true;
+    declarator = cc_ast_find_child(type_name, CC_AST_DECLARATOR);
+    cc_collect_declarator_shape(declarator, &shape);
+
+    if (!shape.is_array) {
+        type = cc_type_from_parameter(context, type_name);
+        if (!cc_type_size_and_alignment(type, &size, &alignment)) {
+            cc_add_diagnostic(context, span, "sizeof requires a complete object type");
+            return false;
+        }
+        if (type->kind == CC_SEMA_TYPE_RECORD) {
+            cc_add_diagnostic(context, span, "sizeof of a struct or union type is not supported yet");
+            return false;
+        }
+        *value = size;
+        return true;
+    }
+
+    specifiers = cc_ast_find_child(type_name, CC_AST_DECLARATION_SPECIFIERS);
+    element_type = cc_type_from_specifiers(context, specifiers);
+
+    if (shape.pointer_count > 0) {
+        cc_add_diagnostic(context, span, "declarators that mix pointers and arrays are not supported yet");
+        return false;
+    }
+    if (shape.dim_count == 0 || !shape.dimensions_known || shape.too_many_dims) {
+        cc_add_diagnostic(context, span, "sizeof requires a complete object type");
+        return false;
+    }
+    if (element_type->kind == CC_SEMA_TYPE_RECORD) {
+        if (!cc_type_size_and_alignment(element_type, &size, &alignment)) {
+            cc_add_diagnostic(context, span, "sizeof requires a complete object type");
+            return false;
+        }
+        cc_add_diagnostic(context, span, "sizeof of a struct or union type is not supported yet");
+        return false;
+    }
+    if (!cc_type_size_and_alignment(element_type, &size, &alignment)) {
+        cc_add_diagnostic(context, span, "sizeof requires a complete object type");
+        return false;
+    }
+    if (!cc_array_byte_count(&shape, size, value)) {
+        cc_add_diagnostic(context, span, "array type is too large");
+        return false;
+    }
+
+    return true;
+}
+
+static bool cc_expression_uses_member(const CCAstNode *node) {
+    size_t index;
+
+    if (node == NULL) {
+        return false;
+    }
+    if (node->kind == CC_AST_MEMBER_EXPRESSION) {
+        return true;
+    }
+
+    for (index = 0; index < node->child_count; index++) {
+        if (cc_expression_uses_member(node->children[index])) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+static CCSemaExpr cc_analyze_sizeof_expression(CCSemaContext *context, const CCAstNode *node, const char *operator_text) {
+    CCSemaExpr operand;
+    const CCAstNode *operand_node;
+    size_t size;
+
+    if (strcmp(operator_text, "kw__Alignof") == 0) {
+        cc_add_diagnostic(context, node->span, "alignof is not supported yet");
+        return cc_invalid_expr();
+    }
+
+    operand_node = node->children[0];
+    if (operand_node->kind == CC_AST_TYPE_NAME) {
+        if (!cc_sizeof_type_name(context, node->span, operand_node, &size)) {
+            return cc_invalid_expr();
+        }
+    } else {
+        size_t alignment;
+
+        operand = cc_analyze_expression(context, operand_node);
+        if (!operand.ok) {
+            return cc_invalid_expr();
+        }
+
+        /* A member's type is spelled through a struct the backend refuses to
+         * access, so folding its size would let the construct through. */
+        if (cc_expression_uses_member(operand_node)) {
+            cc_add_diagnostic(context, node->span, "sizeof of a struct or union type is not supported yet");
+            return cc_invalid_expr();
+        }
+
+        /* A string literal is an array in C, but this front end carries it as
+         * a char pointer with no length, so there is no size to fold here. */
+        if (operand_node->kind == CC_AST_LITERAL
+            && operand_node->text != NULL
+            && strchr(operand_node->text, '"') != NULL) {
+            cc_add_diagnostic(context, node->span, "sizeof of a string literal is not supported yet");
+            return cc_invalid_expr();
+        }
+
+        if (operand.object_size.is_array) {
+            if (operand.object_size.element_is_record) {
+                cc_add_diagnostic(context, node->span, "sizeof of a struct or union type is not supported yet");
+                return cc_invalid_expr();
+            }
+            if (!operand.object_size.bytes_known) {
+                cc_add_diagnostic(context, node->span, "sizeof requires a complete object type");
+                return cc_invalid_expr();
+            }
+            size = operand.object_size.bytes;
+        } else {
+            if (!cc_type_size_and_alignment(operand.type, &size, &alignment)) {
+                cc_add_diagnostic(context, node->span, "sizeof requires a complete object type");
+                return cc_invalid_expr();
+            }
+            if (operand.type->kind == CC_SEMA_TYPE_RECORD) {
+                cc_add_diagnostic(context, node->span, "sizeof of a struct or union type is not supported yet");
+                return cc_invalid_expr();
+            }
+        }
+    }
+
+    if (size > (size_t)LLONG_MAX) {
+        cc_add_diagnostic(context, node->span, "sizeof value does not fit in a 64-bit signed constant");
+        return cc_invalid_expr();
+    }
+
+    /* The parse tree is the working product of the front end, and code
+     * generation reads this cache after a successful check, so the sizeof
+     * never lowers to an operator the backend would have to run. */
+    cc_ast_set_sizeof_value((CCAstNode *)node, size);
+    return cc_make_expr(&cc_long_type, false);
 }
 
 static CCSemaExpr cc_analyze_unary_expression(CCSemaContext *context, const CCAstNode *node) {
@@ -1638,8 +1965,13 @@ static CCSemaExpr cc_analyze_unary_expression(CCSemaContext *context, const CCAs
         return cc_invalid_expr();
     }
 
-    operand = cc_analyze_expression(context, node->children[0]);
     operator_text = node->text;
+    if (operator_text != NULL
+        && (strcmp(operator_text, "kw_sizeof") == 0 || strcmp(operator_text, "kw__Alignof") == 0)) {
+        return cc_analyze_sizeof_expression(context, node, operator_text);
+    }
+
+    operand = cc_analyze_expression(context, node->children[0]);
     if (!operand.ok) {
         return operand;
     }
@@ -1657,11 +1989,15 @@ static CCSemaExpr cc_analyze_unary_expression(CCSemaContext *context, const CCAs
     }
 
     if (strcmp(operator_text, "star") == 0) {
+        CCSemaExpr result;
+
         if (!cc_type_is_pointer(operand.type)) {
             cc_add_diagnostic(context, node->span, "cannot dereference operand of type %s", cc_type_name(operand.type));
             return cc_invalid_expr();
         }
-        return cc_make_expr(operand.type->base, true);
+        result = cc_make_expr(operand.type->base, true);
+        result.object_size = cc_subarray_object_size(&operand.object_size);
+        return result;
     }
 
     if (strcmp(operator_text, "bang") == 0) {
@@ -1696,35 +2032,6 @@ static CCSemaExpr cc_analyze_unary_expression(CCSemaContext *context, const CCAs
             return cc_invalid_expr();
         }
         return cc_make_expr(operand.type, false);
-    }
-
-    if (strcmp(operator_text, "kw_sizeof") == 0 || strcmp(operator_text, "kw__Alignof") == 0) {
-        const CCAstNode *operand_node;
-        const CCSemaType *operand_type;
-        size_t size;
-        size_t alignment;
-
-        if (node->child_count == 0) {
-            return cc_invalid_expr();
-        }
-
-        operand_node = node->children[0];
-        if (operand_node->kind == CC_AST_TYPE_NAME) {
-            operand_type = cc_type_from_parameter(context, operand_node);
-        } else {
-            operand = cc_analyze_expression(context, operand_node);
-            if (!operand.ok) {
-                return cc_invalid_expr();
-            }
-            operand_type = operand.type;
-        }
-
-        if (!cc_type_size_and_alignment(operand_type, &size, &alignment)) {
-            cc_add_diagnostic(context, node->span, "%s requires a complete object type", operator_text);
-            return cc_invalid_expr();
-        }
-
-        return cc_make_expr(&cc_long_type, false);
     }
 
     return cc_make_expr(operand.type, false);
@@ -1956,6 +2263,9 @@ static CCSemaExpr cc_analyze_expression(CCSemaContext *context, const CCAstNode 
                 cc_add_diagnostic(context, node->children[0]->span, "conditional test must be a scalar expression");
             }
 
+            if (cc_type_is_numeric(then_expr.type) && cc_type_is_numeric(else_expr.type)) {
+                return cc_make_expr(cc_arithmetic_result_type(then_expr.type, else_expr.type), false);
+            }
             if (cc_types_assignable(then_expr.type, else_expr.type)) {
                 return cc_make_expr(then_expr.type, false);
             }
@@ -1971,6 +2281,7 @@ static CCSemaExpr cc_analyze_expression(CCSemaContext *context, const CCAstNode 
         case CC_AST_SUBSCRIPT_EXPRESSION: {
             CCSemaExpr base;
             CCSemaExpr index;
+            CCSemaExpr result;
 
             if (node->child_count < 2) {
                 return cc_invalid_expr();
@@ -1983,7 +2294,9 @@ static CCSemaExpr cc_analyze_expression(CCSemaContext *context, const CCAstNode 
                 return cc_invalid_expr();
             }
 
-            return cc_make_expr(base.type->base, true);
+            result = cc_make_expr(base.type->base, true);
+            result.object_size = cc_subarray_object_size(&base.object_size);
+            return result;
         }
         case CC_AST_MEMBER_EXPRESSION:
             if (node->child_count < 2) {
@@ -2356,6 +2669,8 @@ static void cc_visit_declaration(CCSemaContext *context, const CCAstNode *declar
         const CCAstNode *declarator;
         const CCAstNode *initializer;
         const CCSemaType *declared_type;
+        CCSemaObjectSize object_size;
+        CCSymbol *symbol;
         const char *name;
         CCSymbolKind symbol_kind;
         bool was_added;
@@ -2372,6 +2687,7 @@ static void cc_visit_declaration(CCSemaContext *context, const CCAstNode *declar
         }
 
         declared_type = cc_apply_declarator_type(context, declarator, base_type);
+        object_size = cc_object_size(base_type, declarator);
         name = declarator->text;
 
         if (is_typedef) {
@@ -2406,7 +2722,7 @@ static void cc_visit_declaration(CCSemaContext *context, const CCAstNode *declar
             );
         }
 
-        cc_add_symbol_to_current_scope(
+        symbol = cc_add_symbol_to_current_scope(
             context,
             name,
             symbol_kind,
@@ -2415,6 +2731,16 @@ static void cc_visit_declaration(CCSemaContext *context, const CCAstNode *declar
             initializer != NULL,
             &was_added
         );
+
+        /* A repeat declaration may merge into an earlier symbol. An array
+         * whose byte count is known upgrades an earlier incomplete one, and a
+         * later incomplete repeat never erases a known count. */
+        if (symbol != NULL && object_size.is_array
+            && (!symbol->object_size.is_array
+                || object_size.bytes_known
+                || !symbol->object_size.bytes_known)) {
+            symbol->object_size = object_size;
+        }
 
         if (was_added && file_scope && symbol_kind == CC_SYMBOL_OBJECT) {
             context->global_count++;

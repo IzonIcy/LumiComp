@@ -21,7 +21,10 @@ multidim_parameter	multi-dimensional array parameters	1	multi-dimensional array 
 bit_field	bit-field declarations	1	expected ';' after declaration	accept
 flexible_array_member	flexible array members	1	x86-64 backend does not support struct member access yet	accept
 struct_member	struct member access	1	x86-64 backend does not support struct member access yet	accept
-struct_object	sizeof of a struct object	1	x86-64 backend does not support sizeof/alignof expressions yet	accept
+struct_object	sizeof of a struct object	1	sizeof of a struct or union type is not supported yet	accept
+sizeof_incomplete	sizeof of an incomplete type	1	sizeof requires a complete object type	reject
+sizeof_string_literal	sizeof of a string literal	1	sizeof of a string literal is not supported yet	accept
+alignof	alignof expressions	1	alignof is not supported yet	accept
 struct_parameter	struct parameters by value	1	x86-64 backend does not support struct parameters by value yet	accept
 cast_to_float	casts to single precision	1	x86-64 backend does not support single precision floats yet	accept
 frame_object	local objects over the frame limit	1	over the 2048 byte frame limit	accept

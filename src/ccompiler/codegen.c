@@ -835,6 +835,14 @@ static char *cc_codegen_expression(CCCodegenContext *context, const CCAstNode *e
                 return cc_duplicate_string("<invalid_unary>");
             }
 
+            /* Sema folds a sizeof it can compute and records the value on the
+             * node; there is no runtime form for one. */
+            if (expression->text != NULL
+                && (strcmp(expression->text, "kw_sizeof") == 0 || strcmp(expression->text, "kw__Alignof") == 0)) {
+                cc_add_diagnostic(context, expression->span, "sizeof or alignof expression was not evaluated during semantic analysis");
+                return cc_duplicate_string("<unevaluated_sizeof>");
+            }
+
             if (expression->text != NULL
                 && (strcmp(expression->text, "increment") == 0
                     || strcmp(expression->text, "decrement") == 0
@@ -880,9 +888,6 @@ static char *cc_codegen_expression(CCCodegenContext *context, const CCAstNode *e
                 cc_emit_line(context, "  %s = identity %s", temp, operand);
             } else if (expression->text != NULL && strcmp(expression->text, "minus") == 0) {
                 cc_emit_line(context, "  %s = neg %s", temp, operand);
-            } else if (expression->text != NULL
-                && (strcmp(expression->text, "kw_sizeof") == 0 || strcmp(expression->text, "kw__Alignof") == 0)) {
-                cc_emit_line(context, "  %s = %s %s", temp, expression->text, operand);
             } else {
                 cc_emit_line(context, "  %s = %s %s", temp, expression->text == NULL ? "unary" : expression->text, operand);
             }

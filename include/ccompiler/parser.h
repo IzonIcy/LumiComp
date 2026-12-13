@@ -55,6 +55,11 @@ typedef struct CCAstNode {
     struct CCAstNode **children;
     size_t child_count;
     size_t child_capacity;
+    /* Semantic analysis fills this in for a sizeof expression whose value it
+     * can compute. Code generation reads the value and never visits the
+     * operand, so a sizeof expression is not evaluated at run time. */
+    bool sizeof_value_known;
+    size_t sizeof_value;
 } CCAstNode;
 
 typedef struct {
@@ -69,6 +74,7 @@ const CCAstNode *cc_ast_find_child(const CCAstNode *node, CCAstKind kind);
 void cc_parse_translation_unit(const CCLexResult *lex_result, CCParseResult *result);
 void cc_parse_result_free(CCParseResult *result);
 void cc_ast_print(FILE *out, const CCAstNode *node, unsigned indent);
+void cc_ast_set_sizeof_value(CCAstNode *node, size_t value);
 const char *cc_ast_kind_name(CCAstKind kind);
 bool cc_ast_specifiers_contain_text(const CCAstNode *specifiers, const char *text);
 char *cc_ast_join_specifiers(const CCAstNode *specifiers);

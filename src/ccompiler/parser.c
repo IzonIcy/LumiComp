@@ -255,6 +255,8 @@ static CCAstNode *cc_new_ast_node(CCAstKind kind, CCSpan span, const char *text)
     node->children = NULL;
     node->child_count = 0;
     node->child_capacity = 0;
+    node->sizeof_value_known = false;
+    node->sizeof_value = 0;
     return node;
 }
 
@@ -268,6 +270,8 @@ static CCAstNode *cc_new_ast_node_with_owned_text(CCAstKind kind, CCSpan span, c
     node->children = NULL;
     node->child_count = 0;
     node->child_capacity = 0;
+    node->sizeof_value_known = false;
+    node->sizeof_value = 0;
     return node;
 }
 
