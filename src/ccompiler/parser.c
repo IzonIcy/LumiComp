@@ -525,7 +525,9 @@ static CCAstNode *cc_parse_expression(CCParser *parser);
 static CCAstNode *cc_parse_assignment_expression(CCParser *parser);
 static CCAstNode *cc_parse_statement(CCParser *parser);
 static CCAstNode *cc_parse_statement_body(CCParser *parser);
-static CCAstNode *cc_parse_declaration(CCParser *parser);
+static CCAstNode *cc_parse_declaration(CCParser *parser, bool file_scope);
+static CCAstNode *cc_parse_preprocessor_line(CCParser *parser);
+static CCAstNode *cc_parse_function_definition(CCParser *parser, CCParsedSpecifiers specifiers, CCAstNode *declarator);
 static CCParsedDeclarator cc_parse_declarator(CCParser *parser, bool allow_abstract);
 
 static CCAstNode *cc_parse_record_specifier(CCParser *parser) {
@@ -555,7 +557,7 @@ static CCAstNode *cc_parse_record_specifier(CCParser *parser) {
         while (!cc_at(parser, CC_TOKEN_RBRACE) && !cc_at(parser, CC_TOKEN_EOF)) {
             CCAstNode *field_declaration;
 
-            field_declaration = cc_parse_declaration(parser);
+            field_declaration = cc_parse_declaration(parser, false);
             if (field_declaration == NULL) {
                 cc_synchronize_to_semicolon_or_brace(parser);
                 continue;
@@ -948,7 +950,7 @@ static CCAstNode *cc_parse_compound_statement(CCParser *parser) {
         CCAstNode *child;
 
         if (cc_token_begins_declaration_specifier(parser, 0)) {
-            child = cc_parse_declaration(parser);
+            child = cc_parse_declaration(parser, false);
         } else {
             child = cc_parse_statement(parser);
         }
@@ -1589,7 +1591,7 @@ static CCAstNode *cc_parse_for_statement(CCParser *parser) {
     cc_expect(parser, CC_TOKEN_LPAREN, "expected '(' after 'for'");
 
     if (cc_token_begins_declaration_specifier(parser, 0)) {
-        cc_ast_add_child(node, cc_parse_declaration(parser));
+        cc_ast_add_child(node, cc_parse_declaration(parser, false));
     } else if (cc_match(parser, CC_TOKEN_SEMICOLON)) {
         cc_ast_add_child(node, cc_new_ast_node(CC_AST_EMPTY_STATEMENT, cc_previous_span(parser), NULL));
     } else {
@@ -1694,9 +1696,15 @@ static CCAstNode *cc_parse_statement_body(CCParser *parser) {
     }
 }
 
-static CCAstNode *cc_parse_declaration(CCParser *parser) {
+/* A declaration at file scope may instead be a preprocessor line or the
+ * head of a function definition; block scope has neither. */
+static CCAstNode *cc_parse_declaration(CCParser *parser, bool file_scope) {
     CCParsedSpecifiers specifiers;
     CCParsedDeclarator declarator;
+
+    if (file_scope && cc_at(parser, CC_TOKEN_HASH) && cc_current_token(parser)->span.column == 1) {
+        return cc_parse_preprocessor_line(parser);
+    }
 
     specifiers = cc_parse_declaration_specifiers(parser, true);
     if (!specifiers.has_any) {
@@ -1717,6 +1725,10 @@ static CCAstNode *cc_parse_declaration(CCParser *parser) {
     if (declarator.node == NULL) {
         cc_free_ast(specifiers.node);
         return NULL;
+    }
+
+    if (file_scope && cc_at(parser, CC_TOKEN_LBRACE) && declarator.is_function) {
+        return cc_parse_function_definition(parser, specifiers, declarator.node);
     }
 
     return cc_parse_declaration_from_parts(parser, specifiers, declarator.node);
@@ -1762,42 +1774,6 @@ static CCAstNode *cc_parse_function_definition(
     return node;
 }
 
-static CCAstNode *cc_parse_external_declaration(CCParser *parser) {
-    CCParsedSpecifiers specifiers;
-    CCParsedDeclarator declarator;
-
-    if (cc_at(parser, CC_TOKEN_HASH) && cc_current_token(parser)->span.column == 1) {
-        return cc_parse_preprocessor_line(parser);
-    }
-
-    specifiers = cc_parse_declaration_specifiers(parser, true);
-    if (!specifiers.has_any) {
-        cc_free_ast(specifiers.node);
-        return NULL;
-    }
-
-    if (cc_match(parser, CC_TOKEN_SEMICOLON)) {
-        CCAstNode *declaration;
-
-        declaration = cc_new_ast_node(CC_AST_DECLARATION, specifiers.node->span, NULL);
-        cc_ast_add_child(declaration, specifiers.node);
-        declaration->span = cc_span_from_start_to_previous(parser, specifiers.node->span);
-        return declaration;
-    }
-
-    declarator = cc_parse_declarator(parser, false);
-    if (declarator.node == NULL) {
-        cc_free_ast(specifiers.node);
-        return NULL;
-    }
-
-    if (cc_at(parser, CC_TOKEN_LBRACE) && declarator.is_function) {
-        return cc_parse_function_definition(parser, specifiers, declarator.node);
-    }
-
-    return cc_parse_declaration_from_parts(parser, specifiers, declarator.node);
-}
-
 void cc_parse_translation_unit(const CCLexResult *lex_result, CCParseResult *result) {
     CCParser parser;
     CCAstNode *root;
@@ -1812,7 +1788,7 @@ void cc_parse_translation_unit(const CCLexResult *lex_result, CCParseResult *res
     while (!cc_at(&parser, CC_TOKEN_EOF)) {
         CCAstNode *child;
 
-        child = cc_parse_external_declaration(&parser);
+        child = cc_parse_declaration(&parser, true);
         if (child == NULL) {
             cc_synchronize_to_semicolon_or_brace(&parser);
             if (!cc_at(&parser, CC_TOKEN_EOF) && cc_at(&parser, CC_TOKEN_RBRACE)) {
