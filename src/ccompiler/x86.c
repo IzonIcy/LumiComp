@@ -1938,6 +1938,18 @@ static void cc_asm_emit_pointer_offset(
     cc_asm_store_integer(context, destination);
 }
 
+/* Divides %rax by %rcx; the quotient is in %rax and the remainder in %rdx.
+ * Unsigned if either operand is. */
+static void cc_asm_emit_division(CCAsmContext *context, CCAsmType left_type, CCAsmType right_type) {
+    if (cc_asm_type_is_unsigned(left_type) || cc_asm_type_is_unsigned(right_type)) {
+        cc_asm_emit_line(&context->output, "  xorl %%edx, %%edx");
+        cc_asm_emit_line(&context->output, "  divq %%rcx");
+    } else {
+        cc_asm_emit_line(&context->output, "  cqto");
+        cc_asm_emit_line(&context->output, "  idivq %%rcx");
+    }
+}
+
 static void cc_asm_emit_binary(CCAsmContext *context, CCAsmSymbol *destination, CCAsmSlice opcode, CCAsmSlice left, CCAsmSlice right) {
     CCAsmType left_type;
     CCAsmType right_type;
@@ -2069,21 +2081,9 @@ static void cc_asm_emit_binary(CCAsmContext *context, CCAsmSymbol *destination, 
     } else if (strcmp(opcode_text, "mul") == 0) {
         cc_asm_emit_line(&context->output, "  imulq %%rcx, %%rax");
     } else if (strcmp(opcode_text, "div") == 0) {
-        if (cc_asm_type_is_unsigned(left_type) || cc_asm_type_is_unsigned(right_type)) {
-            cc_asm_emit_line(&context->output, "  xorl %%edx, %%edx");
-            cc_asm_emit_line(&context->output, "  divq %%rcx");
-        } else {
-            cc_asm_emit_line(&context->output, "  cqto");
-            cc_asm_emit_line(&context->output, "  idivq %%rcx");
-        }
+        cc_asm_emit_division(context, left_type, right_type);
     } else if (strcmp(opcode_text, "mod") == 0) {
-        if (cc_asm_type_is_unsigned(left_type) || cc_asm_type_is_unsigned(right_type)) {
-            cc_asm_emit_line(&context->output, "  xorl %%edx, %%edx");
-            cc_asm_emit_line(&context->output, "  divq %%rcx");
-        } else {
-            cc_asm_emit_line(&context->output, "  cqto");
-            cc_asm_emit_line(&context->output, "  idivq %%rcx");
-        }
+        cc_asm_emit_division(context, left_type, right_type);
         cc_asm_emit_line(&context->output, "  movq %%rdx, %%rax");
     } else if (strcmp(opcode_text, "shl") == 0) {
         cc_asm_emit_line(&context->output, "  shlq %%cl, %%rax");
