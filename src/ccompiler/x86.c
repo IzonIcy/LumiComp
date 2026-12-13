@@ -84,7 +84,6 @@ typedef struct {
     CCAsmType return_type;
     CCAsmType *parameter_types;
     size_t parameter_count;
-    bool variadic;
 } CCAsmFunction;
 
 typedef struct {
@@ -118,7 +117,6 @@ typedef struct {
     const CCParseResult *parse_result;
     CCDiagnosticBuffer diagnostics;
     CCStringBuilder output;
-    CCStringBuilder rodata;
     CCAsmSymbol *locals;
     size_t local_count;
     size_t local_capacity;
@@ -874,7 +872,6 @@ static void cc_asm_register_function(
     CCAsmContext *context,
     const char *name,
     CCAsmType return_type,
-    bool variadic,
     CCAsmType *parameter_types,
     size_t parameter_count
 ) {
@@ -886,7 +883,6 @@ static void cc_asm_register_function(
             free(context->functions[index].parameter_types);
             function = &context->functions[index];
             function->return_type = return_type;
-            function->variadic = variadic;
             function->parameter_types = parameter_types;
             function->parameter_count = parameter_count;
             return;
@@ -898,7 +894,6 @@ static void cc_asm_register_function(
     function = &context->functions[context->function_count];
     function->name = cc_duplicate_string(name);
     function->return_type = return_type;
-    function->variadic = variadic;
     function->parameter_types = parameter_types;
     function->parameter_count = parameter_count;
     context->function_count++;
@@ -3181,7 +3176,7 @@ static void cc_asm_emit_function(CCAsmContext *context, CCAsmSlice signature, ch
         size_t parsed_parameter_count;
 
         parameter_types = cc_asm_parse_parameter_types(context, parameter_slice, &parsed_parameter_count);
-        cc_asm_register_function(context, name, return_type, false, parameter_types, parsed_parameter_count);
+        cc_asm_register_function(context, name, return_type, parameter_types, parsed_parameter_count);
     }
 
     cc_asm_emit_line(&context->output, "");
@@ -3498,7 +3493,6 @@ static void cc_asm_register_declaration(CCAsmContext *context, CCAsmSlice declar
     const char *arrow;
     char *name;
     char *return_text;
-    bool variadic;
 
     text = declaration;
     cc_asm_trim(&text);
@@ -3527,18 +3521,6 @@ static void cc_asm_register_declaration(CCAsmContext *context, CCAsmSlice declar
     return_slice.end = text.end;
     cc_asm_trim(&return_slice);
 
-    variadic = false;
-    {
-        const char *cursor;
-
-        for (cursor = open; cursor + 2 < arrow; cursor++) {
-            if (cursor[0] == '.' && cursor[1] == '.' && cursor[2] == '.') {
-                variadic = true;
-                break;
-            }
-        }
-    }
-
     name = cc_asm_slice_dup(name_slice);
     return_text = cc_asm_slice_dup(return_slice);
     {
@@ -3559,7 +3541,6 @@ static void cc_asm_register_declaration(CCAsmContext *context, CCAsmSlice declar
             context,
             name,
             cc_asm_type_from_text(context, return_text),
-            variadic,
             parameter_types,
             parameter_count
         );

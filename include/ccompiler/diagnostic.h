@@ -30,12 +30,6 @@ typedef struct {
  * from 8 slots, so capacity always exceeds the cap when it is hit. */
 #define CC_MAX_DIAGNOSTICS 200
 
-/* Returns true if another diagnostic may be recorded. The first call past
- * the cap records a single overflow notice; later calls are dropped.
- * Guards against unbounded memory growth from error cascades on
- * pathological input (e.g. deeply nested or non-advancing parse errors). */
-bool cc_diagnostic_buffer_can_add(CCDiagnosticBuffer *buffer);
-
 /* Records one diagnostic against span, extending a zero-length span to one
  * character where the source has one. The message is formatted into a fresh
  * string the buffer owns afterwards; path is copied when non-NULL. */
