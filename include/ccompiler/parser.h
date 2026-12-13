@@ -63,6 +63,9 @@ typedef struct {
     CCDiagnosticBuffer diagnostics;
 } CCParseResult;
 
+/* The first child of node with the given kind, or NULL. */
+const CCAstNode *cc_ast_find_child(const CCAstNode *node, CCAstKind kind);
+
 void cc_parse_translation_unit(const CCLexResult *lex_result, CCParseResult *result);
 void cc_parse_result_free(CCParseResult *result);
 void cc_ast_print(FILE *out, const CCAstNode *node, unsigned indent);

@@ -927,38 +927,11 @@ static bool cc_types_castable(const CCSemaType *target, const CCSemaType *value)
 }
 
 static const CCAstNode *cc_find_parameter_list(const CCAstNode *declarator) {
-    size_t index;
-
-    if (declarator == NULL) {
-        return NULL;
-    }
-
-    for (index = 0; index < declarator->child_count; index++) {
-        const CCAstNode *child;
-
-        child = declarator->children[index];
-        if (child->kind == CC_AST_PARAMETER_LIST) {
-            return child;
-        }
-    }
-
-    return NULL;
+    return cc_ast_find_child(declarator, CC_AST_PARAMETER_LIST);
 }
 
 static const CCAstNode *cc_find_specifier_list(const CCAstNode *node) {
-    size_t index;
-
-    if (node == NULL) {
-        return NULL;
-    }
-
-    for (index = 0; index < node->child_count; index++) {
-        if (node->children[index]->kind == CC_AST_DECLARATION_SPECIFIERS) {
-            return node->children[index];
-        }
-    }
-
-    return NULL;
+    return cc_ast_find_child(node, CC_AST_DECLARATION_SPECIFIERS);
 }
 
 
@@ -1368,18 +1341,9 @@ static const CCSemaType *cc_type_from_parameter(CCSemaContext *context, const CC
     const CCAstNode *specifiers;
     const CCAstNode *declarator;
     const CCSemaType *base_type;
-    size_t index;
 
-    specifiers = NULL;
-    declarator = NULL;
-
-    for (index = 0; index < parameter->child_count; index++) {
-        if (parameter->children[index]->kind == CC_AST_DECLARATION_SPECIFIERS) {
-            specifiers = parameter->children[index];
-        } else if (parameter->children[index]->kind == CC_AST_DECLARATOR) {
-            declarator = parameter->children[index];
-        }
-    }
+    specifiers = cc_ast_find_child(parameter, CC_AST_DECLARATION_SPECIFIERS);
+    declarator = cc_ast_find_child(parameter, CC_AST_DECLARATOR);
 
     base_type = cc_type_from_specifiers(context, specifiers);
     base_type = cc_apply_declarator_type(context, declarator, base_type);
@@ -2126,20 +2090,13 @@ static void cc_register_parameter_symbols(CCSemaContext *context, const CCAstNod
         const CCAstNode *declarator;
         const CCSemaType *type;
         bool was_added;
-        size_t child_index;
 
         parameter = parameter_list->children[index];
         if (parameter->kind != CC_AST_PARAMETER || parameter->text != NULL) {
             continue;
         }
 
-        declarator = NULL;
-        for (child_index = 0; child_index < parameter->child_count; child_index++) {
-            if (parameter->children[child_index]->kind == CC_AST_DECLARATOR) {
-                declarator = parameter->children[child_index];
-                break;
-            }
-        }
+        declarator = cc_ast_find_child(parameter, CC_AST_DECLARATOR);
 
         if (declarator == NULL || declarator->text == NULL || declarator->text[0] == '\0') {
             continue;

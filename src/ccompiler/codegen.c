@@ -366,19 +366,7 @@ static char *cc_default_label_name(const CCAstNode *statement) {
 
 
 static const CCAstNode *cc_find_parameter_list(const CCAstNode *declarator) {
-    size_t index;
-
-    if (declarator == NULL) {
-        return NULL;
-    }
-
-    for (index = 0; index < declarator->child_count; index++) {
-        if (declarator->children[index]->kind == CC_AST_PARAMETER_LIST) {
-            return declarator->children[index];
-        }
-    }
-
-    return NULL;
+    return cc_ast_find_child(declarator, CC_AST_PARAMETER_LIST);
 }
 
 #define CC_CODEGEN_MAX_ARRAY_DIMS 4
@@ -532,22 +520,13 @@ static void cc_register_typedefs(CCCodegenContext *context, const CCAstNode *spe
 static char *cc_render_type_name_node(CCCodegenContext *context, const CCAstNode *type_name) {
     const CCAstNode *specifiers;
     const CCAstNode *declarator;
-    size_t index;
-
-    specifiers = NULL;
-    declarator = NULL;
 
     if (type_name == NULL) {
         return cc_duplicate_string("int");
     }
 
-    for (index = 0; index < type_name->child_count; index++) {
-        if (type_name->children[index]->kind == CC_AST_DECLARATION_SPECIFIERS) {
-            specifiers = type_name->children[index];
-        } else if (type_name->children[index]->kind == CC_AST_DECLARATOR) {
-            declarator = type_name->children[index];
-        }
-    }
+    specifiers = cc_ast_find_child(type_name, CC_AST_DECLARATION_SPECIFIERS);
+    declarator = cc_ast_find_child(type_name, CC_AST_DECLARATOR);
 
     return cc_render_declarator_type(context, specifiers, declarator, true);
 }
@@ -567,7 +546,6 @@ static char *cc_render_signature(CCCodegenContext *context, const char *name, co
             const CCAstNode *parameter;
             const CCAstNode *parameter_specifiers;
             const CCAstNode *parameter_declarator;
-            size_t child_index;
             char *parameter_type;
 
             parameter = parameter_list->children[index];
@@ -580,15 +558,8 @@ static char *cc_render_signature(CCCodegenContext *context, const char *name, co
                 continue;
             }
 
-            parameter_specifiers = NULL;
-            parameter_declarator = NULL;
-            for (child_index = 0; child_index < parameter->child_count; child_index++) {
-                if (parameter->children[child_index]->kind == CC_AST_DECLARATION_SPECIFIERS) {
-                    parameter_specifiers = parameter->children[child_index];
-                } else if (parameter->children[child_index]->kind == CC_AST_DECLARATOR) {
-                    parameter_declarator = parameter->children[child_index];
-                }
-            }
+            parameter_specifiers = cc_ast_find_child(parameter, CC_AST_DECLARATION_SPECIFIERS);
+            parameter_declarator = cc_ast_find_child(parameter, CC_AST_DECLARATOR);
 
             parameter_type = cc_render_declarator_type(context, parameter_specifiers, parameter_declarator, true);
             if (parameter_declarator != NULL && parameter_declarator->text != NULL) {
@@ -1546,7 +1517,6 @@ static void cc_codegen_function(CCCodegenContext *context, const CCAstNode *func
         for (index = 0; index < parameter_list->child_count; index++) {
             const CCAstNode *parameter;
             const CCAstNode *parameter_declarator;
-            size_t child_index;
             char *bound_name;
 
             parameter = parameter_list->children[index];
@@ -1554,13 +1524,7 @@ static void cc_codegen_function(CCCodegenContext *context, const CCAstNode *func
                 continue;
             }
 
-            parameter_declarator = NULL;
-            for (child_index = 0; child_index < parameter->child_count; child_index++) {
-                if (parameter->children[child_index]->kind == CC_AST_DECLARATOR) {
-                    parameter_declarator = parameter->children[child_index];
-                    break;
-                }
-            }
+            parameter_declarator = cc_ast_find_child(parameter, CC_AST_DECLARATOR);
 
             if (parameter_declarator == NULL || parameter_declarator->text == NULL) {
                 continue;
