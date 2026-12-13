@@ -245,35 +245,15 @@ static bool cc_is_hex_digit(char ch) {
     return isxdigit((unsigned char)ch) != 0;
 }
 
-static size_t cc_consume_decimal_digits(CCLexer *lexer) {
-    size_t count;
-
-    count = 0;
-    while (isdigit((unsigned char)cc_peek(lexer, 0)) != 0) {
-        cc_advance(lexer);
-        count++;
-    }
-
-    return count;
+static bool cc_is_decimal_digit(char ch) {
+    return isdigit((unsigned char)ch) != 0;
 }
 
-static size_t cc_consume_hex_digits(CCLexer *lexer) {
+static size_t cc_consume_digits(CCLexer *lexer, bool (*is_digit)(char)) {
     size_t count;
 
     count = 0;
-    while (cc_is_hex_digit(cc_peek(lexer, 0))) {
-        cc_advance(lexer);
-        count++;
-    }
-
-    return count;
-}
-
-static size_t cc_consume_binary_digits(CCLexer *lexer) {
-    size_t count;
-
-    count = 0;
-    while (cc_is_binary_digit(cc_peek(lexer, 0))) {
+    while (is_digit(cc_peek(lexer, 0))) {
         cc_advance(lexer);
         count++;
     }
@@ -499,12 +479,12 @@ static void cc_lex_hex_literal(CCLexer *lexer, CCSpan start) {
     cc_advance(lexer);
     cc_advance(lexer);
 
-    saw_whole_digits = cc_consume_hex_digits(lexer) > 0;
+    saw_whole_digits = cc_consume_digits(lexer, cc_is_hex_digit) > 0;
 
     if (cc_peek(lexer, 0) == '.') {
         is_float = true;
         cc_advance(lexer);
-        saw_fraction_digits = cc_consume_hex_digits(lexer) > 0;
+        saw_fraction_digits = cc_consume_digits(lexer, cc_is_hex_digit) > 0;
     }
 
     if (!saw_whole_digits && !saw_fraction_digits) {
@@ -520,7 +500,7 @@ static void cc_lex_hex_literal(CCLexer *lexer, CCSpan start) {
             cc_advance(lexer);
         }
 
-        if (cc_consume_decimal_digits(lexer) == 0) {
+        if (cc_consume_digits(lexer, cc_is_decimal_digit) == 0) {
             cc_report_error(lexer, start, "hexadecimal floating literal requires digits after the exponent");
         }
     }
@@ -539,7 +519,7 @@ static void cc_lex_binary_literal(CCLexer *lexer, CCSpan start) {
     cc_advance(lexer);
     cc_advance(lexer);
 
-    digits = cc_consume_binary_digits(lexer);
+    digits = cc_consume_digits(lexer, cc_is_binary_digit);
     if (digits == 0) {
         cc_report_error(lexer, start, "binary literal requires at least one binary digit");
     }
@@ -564,7 +544,7 @@ static void cc_lex_decimal_literal(CCLexer *lexer, CCSpan start, bool starts_wit
 
     if (starts_with_dot) {
         cc_advance(lexer);
-        cc_consume_decimal_digits(lexer);
+        cc_consume_digits(lexer, cc_is_decimal_digit);
     } else {
         while (isdigit((unsigned char)cc_peek(lexer, 0)) != 0) {
             if (lexer->offset > start.offset && lexer->source.text[start.offset] == '0') {
@@ -582,7 +562,7 @@ static void cc_lex_decimal_literal(CCLexer *lexer, CCSpan start, bool starts_wit
         if (cc_peek(lexer, 0) == '.') {
             is_float = true;
             cc_advance(lexer);
-            cc_consume_decimal_digits(lexer);
+            cc_consume_digits(lexer, cc_is_decimal_digit);
         }
     }
 
@@ -594,7 +574,7 @@ static void cc_lex_decimal_literal(CCLexer *lexer, CCSpan start, bool starts_wit
             cc_advance(lexer);
         }
 
-        if (cc_consume_decimal_digits(lexer) == 0) {
+        if (cc_consume_digits(lexer, cc_is_decimal_digit) == 0) {
             cc_report_error(lexer, start, "floating literal requires digits after the exponent");
         }
     }
@@ -670,7 +650,7 @@ static void cc_lex_escape_sequence(CCLexer *lexer) {
             return;
         case 'x':
             cc_advance(lexer);
-            if (cc_consume_hex_digits(lexer) == 0) {
+            if (cc_consume_digits(lexer, cc_is_hex_digit) == 0) {
                 cc_report_error(lexer, start, "\\x escape requires at least one hexadecimal digit");
             }
             return;
