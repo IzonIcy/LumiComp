@@ -605,6 +605,58 @@ static char *cc_render_type_name_node(CCCodegenContext *context, const CCAstNode
     return cc_render_declarator_type(context, specifiers, declarator, true);
 }
 
+/* The IR spells a function signature as `name(parameter: type, ...)`, the same
+ * way for a declaration and a definition. */
+static char *cc_render_signature(CCCodegenContext *context, const char *name, const CCAstNode *parameter_list) {
+    CCStringBuilder signature;
+    size_t index;
+
+    memset(&signature, 0, sizeof(signature));
+    cc_builder_append_cstring(&signature, name);
+    cc_builder_append_char(&signature, '(');
+
+    if (parameter_list != NULL) {
+        for (index = 0; index < parameter_list->child_count; index++) {
+            const CCAstNode *parameter;
+            const CCAstNode *parameter_specifiers;
+            const CCAstNode *parameter_declarator;
+            size_t child_index;
+            char *parameter_type;
+
+            parameter = parameter_list->children[index];
+            if (index > 0) {
+                cc_builder_append_cstring(&signature, ", ");
+            }
+
+            if (parameter->text != NULL) {
+                cc_builder_append_cstring(&signature, parameter->text);
+                continue;
+            }
+
+            parameter_specifiers = NULL;
+            parameter_declarator = NULL;
+            for (child_index = 0; child_index < parameter->child_count; child_index++) {
+                if (parameter->children[child_index]->kind == CC_AST_DECLARATION_SPECIFIERS) {
+                    parameter_specifiers = parameter->children[child_index];
+                } else if (parameter->children[child_index]->kind == CC_AST_DECLARATOR) {
+                    parameter_declarator = parameter->children[child_index];
+                }
+            }
+
+            parameter_type = cc_render_declarator_type(context, parameter_specifiers, parameter_declarator, true);
+            if (parameter_declarator != NULL && parameter_declarator->text != NULL) {
+                cc_builder_append_cstring(&signature, parameter_declarator->text);
+                cc_builder_append_cstring(&signature, ": ");
+            }
+            cc_builder_append_cstring(&signature, parameter_type);
+            free(parameter_type);
+        }
+    }
+
+    cc_builder_append_char(&signature, ')');
+    return cc_builder_take_string(&signature);
+}
+
 static const char *cc_binary_opcode(const char *text) {
     if (text == NULL) {
         return "op";
@@ -721,22 +773,27 @@ static char *cc_render_declarator_type(
     bool decay_arrays
 );
 
+/* The name codegen emits for an identifier, or the placeholder when the node
+ * carries no spelling. */
+static char *cc_render_identifier(const CCCodegenContext *context, const CCAstNode *expression, const char *placeholder) {
+    const char *emitted_name;
+
+    if (expression->text == NULL) {
+        return cc_duplicate_string(placeholder);
+    }
+
+    emitted_name = cc_lookup_emitted_name(context, expression->text);
+    return emitted_name == NULL ? cc_duplicate_string(expression->text) : cc_duplicate_string(emitted_name);
+}
+
 static char *cc_codegen_place_expression(CCCodegenContext *context, const CCAstNode *expression) {
     if (expression == NULL) {
         return cc_duplicate_string("<invalid>");
     }
 
     switch (expression->kind) {
-        case CC_AST_IDENTIFIER: {
-            const char *emitted_name;
-
-            if (expression->text == NULL) {
-                return cc_duplicate_string("<unnamed>");
-            }
-
-            emitted_name = cc_lookup_emitted_name(context, expression->text);
-            return emitted_name == NULL ? cc_duplicate_string(expression->text) : cc_duplicate_string(emitted_name);
-        }
+        case CC_AST_IDENTIFIER:
+            return cc_render_identifier(context, expression, "<unnamed>");
         case CC_AST_SUBSCRIPT_EXPRESSION: {
             char *base;
             char *index;
@@ -847,16 +904,8 @@ static char *cc_codegen_expression(CCCodegenContext *context, const CCAstNode *e
     }
 
     switch (expression->kind) {
-        case CC_AST_IDENTIFIER: {
-            const char *emitted_name;
-
-            if (expression->text == NULL) {
-                return cc_duplicate_string("<value>");
-            }
-
-            emitted_name = cc_lookup_emitted_name(context, expression->text);
-            return emitted_name == NULL ? cc_duplicate_string(expression->text) : cc_duplicate_string(emitted_name);
-        }
+        case CC_AST_IDENTIFIER:
+            return cc_render_identifier(context, expression, "<value>");
         case CC_AST_LITERAL:
             return expression->text == NULL ? cc_duplicate_string("<value>") : cc_duplicate_string(expression->text);
         case CC_AST_UNARY_EXPRESSION: {
@@ -1089,57 +1138,19 @@ static void cc_codegen_declaration(CCCodegenContext *context, const CCAstNode *d
             continue;
         }
 
-        if (file_scope && cc_find_parameter_list(declarator) != NULL) {
-            CCStringBuilder signature;
+        if (file_scope) {
             const CCAstNode *parameter_list;
-            size_t parameter_index;
 
-            memset(&signature, 0, sizeof(signature));
-            cc_builder_append_cstring(&signature, declarator->text);
-            cc_builder_append_char(&signature, '(');
             parameter_list = cc_find_parameter_list(declarator);
             if (parameter_list != NULL) {
-                for (parameter_index = 0; parameter_index < parameter_list->child_count; parameter_index++) {
-                    const CCAstNode *parameter;
-                    const CCAstNode *parameter_specifiers;
-                    const CCAstNode *parameter_declarator;
-                    size_t child_index;
-                    char *parameter_type;
+                char *signature;
 
-                    parameter = parameter_list->children[parameter_index];
-                    if (parameter_index > 0) {
-                        cc_builder_append_cstring(&signature, ", ");
-                    }
-
-                    if (parameter->text != NULL) {
-                        cc_builder_append_cstring(&signature, parameter->text);
-                        continue;
-                    }
-
-                    parameter_specifiers = NULL;
-                    parameter_declarator = NULL;
-                    for (child_index = 0; child_index < parameter->child_count; child_index++) {
-                        if (parameter->children[child_index]->kind == CC_AST_DECLARATION_SPECIFIERS) {
-                            parameter_specifiers = parameter->children[child_index];
-                        } else if (parameter->children[child_index]->kind == CC_AST_DECLARATOR) {
-                            parameter_declarator = parameter->children[child_index];
-                        }
-                    }
-
-                    parameter_type = cc_render_declarator_type(context, parameter_specifiers, parameter_declarator, true);
-                    if (parameter_declarator != NULL && parameter_declarator->text != NULL) {
-                        cc_builder_append_cstring(&signature, parameter_declarator->text);
-                        cc_builder_append_cstring(&signature, ": ");
-                    }
-                    cc_builder_append_cstring(&signature, parameter_type);
-                    free(parameter_type);
-                }
+                signature = cc_render_signature(context, declarator->text, parameter_list);
+                cc_emit_line(context, "declare %s -> %s", signature, type_name);
+                free(signature);
+                free(type_name);
+                continue;
             }
-            cc_builder_append_char(&signature, ')');
-            cc_emit_line(context, "declare %s -> %s", signature.data, type_name);
-            free(signature.data);
-            free(type_name);
-            continue;
         }
 
         if (file_scope) {
@@ -1559,7 +1570,7 @@ static void cc_codegen_function(CCCodegenContext *context, const CCAstNode *func
     const CCAstNode *body;
     const CCAstNode *parameter_list;
     char *return_type;
-    CCStringBuilder signature;
+    char *signature;
     const char *saved_function_name;
     size_t index;
 
@@ -1572,52 +1583,16 @@ static void cc_codegen_function(CCCodegenContext *context, const CCAstNode *func
     body = function->children[2];
     parameter_list = cc_find_parameter_list(declarator);
     return_type = cc_render_declarator_type(context, specifiers, declarator, true);
-    memset(&signature, 0, sizeof(signature));
     saved_function_name = context->current_function_name;
     context->current_function_name = function->text;
 
-    cc_builder_append_cstring(&signature, function->text == NULL ? "<anonymous>" : function->text);
-    cc_builder_append_char(&signature, '(');
-    if (parameter_list != NULL) {
-        for (index = 0; index < parameter_list->child_count; index++) {
-            const CCAstNode *parameter;
-            const CCAstNode *parameter_specifiers;
-            const CCAstNode *parameter_declarator;
-            char *parameter_type;
-            size_t child_index;
+    signature = cc_render_signature(
+        context,
+        function->text == NULL ? "<anonymous>" : function->text,
+        parameter_list
+    );
 
-            parameter = parameter_list->children[index];
-            if (index > 0) {
-                cc_builder_append_cstring(&signature, ", ");
-            }
-
-            if (parameter->text != NULL) {
-                cc_builder_append_cstring(&signature, parameter->text);
-                continue;
-            }
-
-            parameter_specifiers = NULL;
-            parameter_declarator = NULL;
-            for (child_index = 0; child_index < parameter->child_count; child_index++) {
-                if (parameter->children[child_index]->kind == CC_AST_DECLARATION_SPECIFIERS) {
-                    parameter_specifiers = parameter->children[child_index];
-                } else if (parameter->children[child_index]->kind == CC_AST_DECLARATOR) {
-                    parameter_declarator = parameter->children[child_index];
-                }
-            }
-
-            parameter_type = cc_render_declarator_type(context, parameter_specifiers, parameter_declarator, true);
-            if (parameter_declarator != NULL && parameter_declarator->text != NULL) {
-                cc_builder_append_cstring(&signature, parameter_declarator->text);
-                cc_builder_append_cstring(&signature, ": ");
-            }
-            cc_builder_append_cstring(&signature, parameter_type);
-            free(parameter_type);
-        }
-    }
-    cc_builder_append_char(&signature, ')');
-
-    cc_emit_line(context, "func %s -> %s", signature.data, return_type);
+    cc_emit_line(context, "func %s -> %s", signature, return_type);
     cc_emit_line(context, "entry:");
     cc_push_name_scope(context);
     if (parameter_list != NULL) {
@@ -1659,7 +1634,7 @@ static void cc_codegen_function(CCCodegenContext *context, const CCAstNode *func
 
     context->current_function_name = saved_function_name;
     free(return_type);
-    free(signature.data);
+    free(signature);
 }
 
 void cc_codegen_translation_unit(const CCParseResult *parse_result, CCCodegenResult *result) {
