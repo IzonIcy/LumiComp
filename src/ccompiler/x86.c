@@ -154,33 +154,13 @@ static const char *const CC_ASM_INT_ARGUMENTS[6] = {"%rdi", "%rsi", "%rdx", "%rc
 static const char *const CC_ASM_INT_32[7] = {"%eax", "%ecx", "%edx", "%r8d", "%r9d", "%r10d", "%r11d"};
 
 static void cc_asm_emit_line(CCStringBuilder *builder, const char *format, ...) {
-    char stack_buffer[512];
-    char *heap_buffer;
-    int needed;
     va_list args;
-    va_list copy;
 
     va_start(args, format);
-    va_copy(copy, args);
-    needed = vsnprintf(stack_buffer, sizeof(stack_buffer), format, args);
+    if (cc_builder_append_vformat(builder, format, args)) {
+        cc_builder_append_char(builder, '\n');
+    }
     va_end(args);
-
-    if (needed < 0) {
-        va_end(copy);
-        return;
-    }
-
-    if ((size_t)needed < sizeof(stack_buffer)) {
-        cc_builder_append_cstring(builder, stack_buffer);
-    } else {
-        heap_buffer = cc_reallocate_or_die(NULL, (size_t)needed + 1);
-        vsnprintf(heap_buffer, (size_t)needed + 1, format, copy);
-        cc_builder_append_cstring(builder, heap_buffer);
-        free(heap_buffer);
-    }
-    va_end(copy);
-
-    cc_builder_append_range(builder, "\n", 1);
 }
 
 static void cc_asm_error(CCAsmContext *context, const char *format, ...) {

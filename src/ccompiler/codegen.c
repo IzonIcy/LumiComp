@@ -82,33 +82,13 @@ static void cc_add_diagnostic(CCCodegenContext *context, CCSpan span, const char
 }
 
 static void cc_emit_line(CCCodegenContext *context, const char *format, ...) {
-    char stack_buffer[256];
-    char *heap_buffer;
-    int needed;
     va_list args;
-    va_list copy;
 
     va_start(args, format);
-    va_copy(copy, args);
-    needed = vsnprintf(stack_buffer, sizeof(stack_buffer), format, args);
+    if (cc_builder_append_vformat(&context->output, format, args)) {
+        cc_builder_append_char(&context->output, '\n');
+    }
     va_end(args);
-
-    if (needed < 0) {
-        va_end(copy);
-        return;
-    }
-
-    if ((size_t)needed < sizeof(stack_buffer)) {
-        cc_builder_append_cstring(&context->output, stack_buffer);
-    } else {
-        heap_buffer = cc_reallocate_or_die(NULL, (size_t)needed + 1);
-        vsnprintf(heap_buffer, (size_t)needed + 1, format, copy);
-        cc_builder_append_cstring(&context->output, heap_buffer);
-        free(heap_buffer);
-    }
-    va_end(copy);
-
-    cc_builder_append_char(&context->output, '\n');
 }
 
 static char *cc_new_temp(CCCodegenContext *context) {

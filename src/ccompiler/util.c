@@ -122,6 +122,32 @@ void cc_builder_append_char(CCStringBuilder *builder, char ch) {
     cc_builder_append_range(builder, &ch, 1);
 }
 
+bool cc_builder_append_vformat(CCStringBuilder *builder, const char *format, va_list args) {
+    char stack_buffer[256];
+    char *heap_buffer;
+    int needed;
+    va_list copy;
+
+    va_copy(copy, args);
+    needed = vsnprintf(stack_buffer, sizeof(stack_buffer), format, args);
+
+    if (needed < 0) {
+        va_end(copy);
+        return false;
+    }
+
+    if ((size_t)needed < sizeof(stack_buffer)) {
+        cc_builder_append_cstring(builder, stack_buffer);
+    } else {
+        heap_buffer = cc_reallocate_or_die(NULL, (size_t)needed + 1);
+        vsnprintf(heap_buffer, (size_t)needed + 1, format, copy);
+        cc_builder_append_cstring(builder, heap_buffer);
+        free(heap_buffer);
+    }
+    va_end(copy);
+    return true;
+}
+
 char *cc_builder_take_string(CCStringBuilder *builder) {
     char *data;
 
