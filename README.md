@@ -12,8 +12,6 @@ make && ./build/bin/C-Compiler check examples/feature_showcase.c
 
 ![Ghostty terminal running Lumi-Compiler: diagnostics for examples/lexer_errors.c alongside the lowered IR for examples/feature_showcase.c](docs/images/demo.png)
 
-A 37 second recording of that pipeline running end to end is in [docs/images/demo.mp4](docs/images/demo.mp4). `docs/demo.md` has the script it runs and how to shoot it again.
-
 Or go all the way to a binary:
 
 ```sh
