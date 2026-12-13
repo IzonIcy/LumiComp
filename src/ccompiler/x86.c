@@ -145,13 +145,13 @@ typedef struct {
 } CCAsmContext;
 
 static CCAsmType cc_asm_type_from_text(CCAsmContext *context, const char *text);
-static const char *cc_asm_int_argument_32(int index);
 static const CCAstNode *cc_asm_find_function_node(const CCParseResult *parse_result, const char *name);
 static bool cc_asm_is_place_text(const char *text);
 
 static const char *const CC_ASM_INT_REGISTERS[7] = {"%rax", "%rcx", "%rdx", "%r8", "%r9", "%r10", "%r11"};
 static const char *const CC_ASM_INT_ARGUMENTS[6] = {"%rdi", "%rsi", "%rdx", "%rcx", "%r8", "%r9"};
 static const char *const CC_ASM_INT_32[7] = {"%eax", "%ecx", "%edx", "%r8d", "%r9d", "%r10d", "%r11d"};
+static const char *const CC_ASM_INT_ARGUMENT_32[6] = {"%edi", "%esi", "%edx", "%ecx", "%r8d", "%r9d"};
 
 static void cc_asm_emit_line(CCStringBuilder *builder, const char *format, ...) {
     va_list args;
@@ -683,19 +683,6 @@ static CCAsmType cc_asm_type_decay(CCAsmType type) {
     }
 
     return type;
-}
-
-static CCAsmType cc_asm_type_deref(CCAsmType type) {
-    if (type.pointer_depth > 0) {
-        type.pointer_depth--;
-        return type;
-    }
-
-    if (type.array_dim_count > 0) {
-        return cc_asm_type_index(type);
-    }
-
-    return cc_asm_type_make(CC_ASM_SCALAR_VOID, 0);
 }
 
 static CCAsmType cc_asm_type_pointer_to(CCAsmType type) {
@@ -1284,13 +1271,49 @@ static char *cc_asm_symbol_memory(const CCAsmSymbol *symbol) {
     return cc_format_string("%s(%%rip)", symbol->global_label);
 }
 
+/* Emits the load that widens one scalar object to 64 bits. memory is the
+ * operand, register_64 and register_32 name the destination. */
+static void cc_asm_emit_scalar_load(
+    CCAsmContext *context,
+    const char *memory,
+    const char *register_64,
+    const char *register_32,
+    CCAsmType type
+) {
+    switch (cc_asm_type_size(type)) {
+        case 1:
+            if (cc_asm_type_is_unsigned(type) || type.scalar == CC_ASM_SCALAR_BOOL) {
+                cc_asm_emit_line(&context->output, "  movzbq %s, %s", memory, register_64);
+            } else {
+                cc_asm_emit_line(&context->output, "  movsbq %s, %s", memory, register_64);
+            }
+            break;
+        case 2:
+            if (cc_asm_type_is_unsigned(type)) {
+                cc_asm_emit_line(&context->output, "  movzwq %s, %s", memory, register_64);
+            } else {
+                cc_asm_emit_line(&context->output, "  movswq %s, %s", memory, register_64);
+            }
+            break;
+        case 4:
+            if (cc_asm_type_is_unsigned(type)) {
+                cc_asm_emit_line(&context->output, "  movl %s, %s", memory, register_32);
+            } else {
+                cc_asm_emit_line(&context->output, "  movslq %s, %s", memory, register_64);
+            }
+            break;
+        default:
+            cc_asm_emit_line(&context->output, "  movq %s, %s", memory, register_64);
+            break;
+    }
+}
+
 static void cc_asm_load_integer_into(CCAsmContext *context, CCAsmSlice operand, int register_index) {
     CCAsmLiteral literal;
     const CCAsmSymbol *symbol;
     char *memory;
     char *name;
     CCAsmType type;
-    size_t size;
 
     cc_asm_parse_literal(operand, &literal);
     if (literal.kind == CC_ASM_LITERAL_INTEGER) {
@@ -1310,7 +1333,6 @@ static void cc_asm_load_integer_into(CCAsmContext *context, CCAsmSlice operand, 
     free(name);
 
     type = symbol->type;
-    size = cc_asm_type_size(type);
     memory = cc_asm_symbol_memory(symbol);
 
     if (cc_asm_type_is_array(type)) {
@@ -1318,32 +1340,13 @@ static void cc_asm_load_integer_into(CCAsmContext *context, CCAsmSlice operand, 
     } else if (type.pointer_depth > 0) {
         cc_asm_emit_line(&context->output, "  movq %s, %s", memory, CC_ASM_INT_REGISTERS[register_index]);
     } else {
-        switch (size) {
-            case 1:
-                if (cc_asm_type_is_unsigned(type) || type.scalar == CC_ASM_SCALAR_BOOL) {
-                    cc_asm_emit_line(&context->output, "  movzbq %s, %s", memory, CC_ASM_INT_REGISTERS[register_index]);
-                } else {
-                    cc_asm_emit_line(&context->output, "  movsbq %s, %s", memory, CC_ASM_INT_REGISTERS[register_index]);
-                }
-                break;
-            case 2:
-                if (cc_asm_type_is_unsigned(type)) {
-                    cc_asm_emit_line(&context->output, "  movzwq %s, %s", memory, CC_ASM_INT_REGISTERS[register_index]);
-                } else {
-                    cc_asm_emit_line(&context->output, "  movswq %s, %s", memory, CC_ASM_INT_REGISTERS[register_index]);
-                }
-                break;
-            case 4:
-                if (cc_asm_type_is_unsigned(type)) {
-                    cc_asm_emit_line(&context->output, "  movl %s, %s", memory, CC_ASM_INT_32[register_index]);
-                } else {
-                    cc_asm_emit_line(&context->output, "  movslq %s, %s", memory, CC_ASM_INT_REGISTERS[register_index]);
-                }
-                break;
-            default:
-                cc_asm_emit_line(&context->output, "  movq %s, %s", memory, CC_ASM_INT_REGISTERS[register_index]);
-                break;
-        }
+        cc_asm_emit_scalar_load(
+            context,
+            memory,
+            CC_ASM_INT_REGISTERS[register_index],
+            CC_ASM_INT_32[register_index],
+            type
+        );
     }
 
     free(memory);
@@ -1415,6 +1418,17 @@ static void cc_asm_emit_truth_value(CCAsmContext *context, bool from_float) {
     cc_asm_emit_line(&context->output, "  movzbq %%al, %%rax");
 }
 
+/* Loads a float operand and leaves an integer in %rax, setting a _Bool
+ * destination to 0 or 1 instead of converting it. */
+static void cc_asm_load_float_as_integer(CCAsmContext *context, CCAsmSlice operand, CCAsmType target_type) {
+    cc_asm_load_float_into(context, operand, 0);
+    if (cc_asm_type_is_bool(target_type)) {
+        cc_asm_emit_truth_value(context, true);
+    } else {
+        cc_asm_emit_line(&context->output, "  cvttsd2siq %%xmm0, %%rax");
+    }
+}
+
 static void cc_asm_store_integer(CCAsmContext *context, const CCAsmSymbol *symbol) {
     char *memory;
     size_t size;
@@ -1450,6 +1464,16 @@ static void cc_asm_store_float(CCAsmContext *context, const CCAsmSymbol *symbol)
     memory = cc_asm_symbol_memory(symbol);
     cc_asm_emit_line(&context->output, "  movsd %%xmm0, %s", memory);
     free(memory);
+}
+
+/* Stores the value already in %rax or %xmm0 with the width of the
+ * destination. */
+static void cc_asm_store_value(CCAsmContext *context, CCAsmSymbol *destination) {
+    if (cc_asm_type_is_float(destination->type)) {
+        cc_asm_store_float(context, destination);
+    } else {
+        cc_asm_store_integer(context, destination);
+    }
 }
 
 static CCAsmType cc_asm_operand_type(CCAsmContext *context, CCAsmSlice operand) {
@@ -1633,7 +1657,7 @@ static CCAsmType cc_asm_place_object_type(CCAsmContext *context, const CCAsmPlac
 
     type = symbol->type;
     if (place->dereference) {
-        type = cc_asm_type_deref(type);
+        type = cc_asm_type_index(type);
     }
     for (index = 0; index < place->index_count; index++) {
         type = cc_asm_type_index(type);
@@ -1653,7 +1677,7 @@ static CCAsmType cc_asm_place_load_type(CCAsmContext *context, const CCAsmPlace 
         return cc_asm_type_decay(type);
     }
     if (!place->dereference && place->index_count == 0 && cc_asm_type_is_pointer(type)) {
-        return cc_asm_type_deref(type);
+        return cc_asm_type_index(type);
     }
 
     return type;
@@ -1706,7 +1730,7 @@ static void cc_asm_place_address(CCAsmContext *context, const CCAsmPlace *place,
     if (place->dereference) {
         cc_asm_emit_line(&context->output, "  movq %s, %%r10", memory);
         free(memory);
-        type = cc_asm_type_deref(symbol->type);
+        type = cc_asm_type_index(symbol->type);
     } else if (place->index_count == 0) {
         if (address_is_value && !cc_asm_type_is_array(type)) {
             cc_asm_emit_line(&context->output, "  movq %s, %%r10", memory);
@@ -1760,8 +1784,6 @@ static void cc_asm_place_address(CCAsmContext *context, const CCAsmPlace *place,
 }
 
 static void cc_asm_load_place(CCAsmContext *context, const CCAsmPlace *place, CCAsmType type) {
-    size_t size;
-
     if (cc_asm_type_is_array(cc_asm_place_object_type(context, place))) {
         cc_asm_place_address(context, place, false);
         if (!context->failed) {
@@ -1780,33 +1802,7 @@ static void cc_asm_load_place(CCAsmContext *context, const CCAsmPlace *place, CC
         return;
     }
 
-    size = cc_asm_type_size(type);
-    switch (size) {
-        case 1:
-            if (cc_asm_type_is_unsigned(type) || type.scalar == CC_ASM_SCALAR_BOOL) {
-                cc_asm_emit_line(&context->output, "  movzbq (%%r10), %%rax");
-            } else {
-                cc_asm_emit_line(&context->output, "  movsbq (%%r10), %%rax");
-            }
-            break;
-        case 2:
-            if (cc_asm_type_is_unsigned(type)) {
-                cc_asm_emit_line(&context->output, "  movzwq (%%r10), %%rax");
-            } else {
-                cc_asm_emit_line(&context->output, "  movswq (%%r10), %%rax");
-            }
-            break;
-        case 4:
-            if (cc_asm_type_is_unsigned(type)) {
-                cc_asm_emit_line(&context->output, "  movl (%%r10), %%eax");
-            } else {
-                cc_asm_emit_line(&context->output, "  movslq (%%r10), %%rax");
-            }
-            break;
-        default:
-            cc_asm_emit_line(&context->output, "  movq (%%r10), %%rax");
-            break;
-    }
+    cc_asm_emit_scalar_load(context, "(%r10)", "%rax", "%eax", type);
 }
 
 static void cc_asm_store_place(CCAsmContext *context, const CCAsmPlace *place, CCAsmType type, bool from_float) {
@@ -2221,12 +2217,7 @@ static void cc_asm_emit_cast(CCAsmContext *context, CCAsmSymbol *destination, CC
     }
 
     if (cc_asm_type_is_float(operand_type)) {
-        cc_asm_load_float_into(context, operand, 0);
-        if (cc_asm_type_is_bool(target_type)) {
-            cc_asm_emit_truth_value(context, true);
-        } else {
-            cc_asm_emit_line(&context->output, "  cvttsd2siq %%xmm0, %%rax");
-        }
+        cc_asm_load_float_as_integer(context, operand, target_type);
     } else {
         cc_asm_load_integer_into(context, operand, 0);
         if (cc_asm_type_is_bool(target_type)) {
@@ -2391,7 +2382,7 @@ static void cc_asm_emit_call(CCAsmContext *context, CCAsmSymbol *destination, CC
                     cc_asm_emit_line(&context->output, "  movq %s, %s", memory, CC_ASM_INT_ARGUMENTS[target]);
                 } else if (cc_asm_type_size(symbol->type) == 4) {
                     if (cc_asm_type_is_unsigned(symbol->type)) {
-                        cc_asm_emit_line(&context->output, "  movl %s, %s", memory, cc_asm_int_argument_32(target));
+                        cc_asm_emit_line(&context->output, "  movl %s, %s", memory, CC_ASM_INT_ARGUMENT_32[target]);
                     } else {
                         cc_asm_emit_line(&context->output, "  movslq %s, %s", memory, CC_ASM_INT_ARGUMENTS[target]);
                     }
@@ -2423,11 +2414,7 @@ static void cc_asm_emit_call(CCAsmContext *context, CCAsmSymbol *destination, CC
         cc_asm_set_destination_type(destination, cc_asm_type_make(CC_ASM_SCALAR_I32, 0));
     }
 
-    if (cc_asm_type_is_float(destination->type)) {
-        cc_asm_store_float(context, destination);
-    } else {
-        cc_asm_store_integer(context, destination);
-    }
+    cc_asm_store_value(context, destination);
 
     free(callee);
 }
@@ -2530,12 +2517,7 @@ static void cc_asm_emit_assignment(CCAsmContext *context, CCAsmSlice lhs, CCAsmS
                 cc_asm_load_float_into(context, scratch_slice, 0);
                 cc_asm_store_place(context, &place, place_type, true);
             } else if (scratch != NULL && cc_asm_type_is_float(scratch->type)) {
-                cc_asm_load_float_into(context, scratch_slice, 0);
-                if (cc_asm_type_is_bool(place_type)) {
-                    cc_asm_emit_truth_value(context, true);
-                } else {
-                    cc_asm_emit_line(&context->output, "  cvttsd2siq %%xmm0, %%rax");
-                }
+                cc_asm_load_float_as_integer(context, scratch_slice, place_type);
                 cc_asm_store_place(context, &place, place_type, false);
             } else {
                 cc_asm_load_integer_into(context, scratch_slice, 0);
@@ -2550,12 +2532,7 @@ static void cc_asm_emit_assignment(CCAsmContext *context, CCAsmSlice lhs, CCAsmS
             cc_asm_load_double_value(context, rhs, 0);
             cc_asm_store_place(context, &place, place_type, true);
         } else if (cc_asm_type_is_float(cc_asm_operand_type(context, rhs))) {
-            cc_asm_load_float_into(context, rhs, 0);
-            if (cc_asm_type_is_bool(place_type)) {
-                cc_asm_emit_truth_value(context, true);
-            } else {
-                cc_asm_emit_line(&context->output, "  cvttsd2siq %%xmm0, %%rax");
-            }
+            cc_asm_load_float_as_integer(context, rhs, place_type);
             cc_asm_store_place(context, &place, place_type, false);
         } else {
             cc_asm_load_integer_into(context, rhs, 0);
@@ -2598,11 +2575,7 @@ static void cc_asm_emit_assignment(CCAsmContext *context, CCAsmSlice lhs, CCAsmS
         }
         cc_asm_set_destination_type(destination, cc_asm_place_load_type(context, &place));
         cc_asm_load_place(context, &place, destination->type);
-        if (cc_asm_type_is_float(destination->type)) {
-            cc_asm_store_float(context, destination);
-        } else {
-            cc_asm_store_integer(context, destination);
-        }
+        cc_asm_store_value(context, destination);
         cc_asm_place_free(&place);
         return;
     }
@@ -2680,12 +2653,7 @@ static void cc_asm_emit_assignment(CCAsmContext *context, CCAsmSlice lhs, CCAsmS
         }
         if (literal.kind == CC_ASM_LITERAL_FLOAT) {
             if (destination->declared && !cc_asm_type_is_float(destination->type)) {
-                cc_asm_load_float_into(context, whole, 0);
-                if (cc_asm_type_is_bool(destination->type)) {
-                    cc_asm_emit_truth_value(context, true);
-                } else {
-                    cc_asm_emit_line(&context->output, "  cvttsd2siq %%xmm0, %%rax");
-                }
+                cc_asm_load_float_as_integer(context, whole, destination->type);
                 cc_asm_store_integer(context, destination);
             } else {
                 cc_asm_set_destination_type(destination, cc_asm_type_make(CC_ASM_SCALAR_F64, 0));
@@ -2718,12 +2686,7 @@ static void cc_asm_emit_assignment(CCAsmContext *context, CCAsmSlice lhs, CCAsmS
                 cc_asm_load_double_value(context, whole, 0);
                 cc_asm_store_float(context, destination);
             } else if (cc_asm_type_is_float(source_type)) {
-                cc_asm_load_float_into(context, whole, 0);
-                if (cc_asm_type_is_bool(destination->type)) {
-                    cc_asm_emit_truth_value(context, true);
-                } else {
-                    cc_asm_emit_line(&context->output, "  cvttsd2siq %%xmm0, %%rax");
-                }
+                cc_asm_load_float_as_integer(context, whole, destination->type);
                 cc_asm_store_integer(context, destination);
             } else {
                 cc_asm_load_integer_into(context, whole, 0);
@@ -2731,12 +2694,6 @@ static void cc_asm_emit_assignment(CCAsmContext *context, CCAsmSlice lhs, CCAsmS
             }
         }
     }
-}
-
-static const char *cc_asm_int_argument_32(int index) {
-    static const char *const names[6] = {"%edi", "%esi", "%edx", "%ecx", "%r8d", "%r9d"};
-
-    return names[index];
 }
 
 static bool cc_asm_int_argument_sized(int index, size_t size, char *buffer, size_t capacity) {
@@ -2808,12 +2765,7 @@ static void cc_asm_emit_return(CCAsmContext *context, CCAsmSlice value, bool has
         if (cc_asm_type_is_float(context->function_return_type)) {
             cc_asm_load_double_value(context, value, 0);
         } else if (from_float) {
-            cc_asm_load_float_into(context, value, 0);
-            if (cc_asm_type_is_bool(context->function_return_type)) {
-                cc_asm_emit_truth_value(context, true);
-            } else {
-                cc_asm_emit_line(&context->output, "  cvttsd2siq %%xmm0, %%rax");
-            }
+            cc_asm_load_float_as_integer(context, value, context->function_return_type);
         } else {
             cc_asm_load_integer_into(context, value, 0);
             if (cc_asm_type_is_bool(context->function_return_type)) {
@@ -2960,20 +2912,16 @@ static void cc_asm_prescan_body(CCAsmContext *context, char **lines, size_t line
     }
 }
 
-static size_t cc_asm_parameter_width(CCAsmType type) {
-    size_t size;
-
-    size = cc_asm_type_size(type);
-    return size == 0 ? 8 : size;
-}
-
 static void cc_asm_emit_parameter(CCAsmContext *context, const CCAsmSymbol *symbol, int integer_index, int float_index) {
     char *memory;
     char registry[16];
     size_t size;
 
     memory = cc_asm_symbol_memory(symbol);
-    size = cc_asm_parameter_width(symbol->type);
+    size = cc_asm_type_size(symbol->type);
+    if (size == 0) {
+        size = 8;
+    }
 
     if (cc_asm_type_is_float(symbol->type)) {
         if (float_index >= CC_ASM_MAX_FLOAT_ARGUMENTS) {
@@ -3171,18 +3119,16 @@ static void cc_asm_emit_function(CCAsmContext *context, CCAsmSlice signature, ch
 
     integer_index = 0;
     float_index = 0;
-    for (index = 0; index < context->local_count; index++) {
-        if (index < parameter_count) {
-            const CCAsmSymbol *symbol;
+    for (index = 0; index < context->local_count && index < parameter_count; index++) {
+        const CCAsmSymbol *symbol;
 
-            symbol = &context->locals[index];
-            if (cc_asm_type_is_float(symbol->type)) {
-                cc_asm_emit_parameter(context, symbol, integer_index, float_index);
-                float_index++;
-            } else {
-                cc_asm_emit_parameter(context, symbol, integer_index, float_index);
-                integer_index++;
-            }        }
+        symbol = &context->locals[index];
+        cc_asm_emit_parameter(context, symbol, integer_index, float_index);
+        if (cc_asm_type_is_float(symbol->type)) {
+            float_index++;
+        } else {
+            integer_index++;
+        }
     }
 
     had_terminator = false;
