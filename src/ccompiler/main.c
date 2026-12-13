@@ -322,23 +322,30 @@ static bool cc_load_source_file(const char *path, CCLoadedFile *file) {
     return false;
 }
 
-static int cc_run_lex(const char *path) {
-    CCLoadedFile loaded_file;
-    CCLexResult result;
-    int exit_code;
-
-    if (!cc_load_source_file(path, &loaded_file)) {
-        return 1;
+static bool cc_load_and_lex(const char *path, CCLoadedFile *loaded_file, CCLexResult *lex_result) {
+    if (!cc_load_source_file(path, loaded_file)) {
+        return false;
     }
 
     cc_lex_source(
         &(CCSourceView){
             .path = path,
-            .text = loaded_file.data,
-            .length = loaded_file.length,
+            .text = loaded_file->data,
+            .length = loaded_file->length,
         },
-        &result
+        lex_result
     );
+    return true;
+}
+
+static int cc_run_lex(const char *path) {
+    CCLoadedFile loaded_file;
+    CCLexResult result;
+    int exit_code;
+
+    if (!cc_load_and_lex(path, &loaded_file, &result)) {
+        return 1;
+    }
 
     if (g_options.dump_tokens) {
         cc_print_tokens(&result);
@@ -362,18 +369,9 @@ static int cc_run_parse(const char *path) {
     CCParseResult parse_result;
     int exit_code;
 
-    if (!cc_load_source_file(path, &loaded_file)) {
+    if (!cc_load_and_lex(path, &loaded_file, &lex_result)) {
         return 1;
     }
-
-    cc_lex_source(
-        &(CCSourceView){
-            .path = path,
-            .text = loaded_file.data,
-            .length = loaded_file.length,
-        },
-        &lex_result
-    );
 
     if (lex_result.diagnostics.count > 0) {
         cc_print_diagnostics(stderr, &lex_result.source, lex_result.diagnostics.items, lex_result.diagnostics.count);
