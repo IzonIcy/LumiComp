@@ -418,11 +418,6 @@ static const CCSymbol *cc_symbol_table_find_const(const CCSymbolTable *table, co
     return &table->items[position];
 }
 
-/* The caller writes through the result. */
-static CCSymbol *cc_symbol_table_find(CCSymbolTable *table, const char *name) {
-    return (CCSymbol *)cc_symbol_table_find_const(table, name);
-}
-
 static void cc_symbol_table_free(CCSymbolTable *table) {
     size_t index;
 
@@ -461,11 +456,6 @@ static const CCTagSymbol *cc_tag_table_find_const(const CCTagTable *table, const
     }
 
     return &table->items[position];
-}
-
-/* The caller writes through the result. */
-static CCTagSymbol *cc_tag_table_find(CCTagTable *table, const char *name) {
-    return (CCTagSymbol *)cc_tag_table_find_const(table, name);
 }
 
 static void cc_tag_table_free(CCTagTable *table) {
@@ -547,7 +537,7 @@ static CCTagSymbol *cc_add_tag_to_current_scope(
         return NULL;
     }
 
-    existing = cc_tag_table_find(&scope->tags, name);
+    existing = (CCTagSymbol *)cc_tag_table_find_const(&scope->tags, name);
     if (existing != NULL) {
         existing->type = type;
         existing->span = span;
@@ -1495,7 +1485,7 @@ static CCSymbol *cc_add_symbol_to_current_scope(
         return NULL;
     }
 
-    existing = cc_symbol_table_find(&scope->symbols, name);
+    existing = (CCSymbol *)cc_symbol_table_find_const(&scope->symbols, name);
     if (existing != NULL) {
         if (existing->kind != kind) {
             cc_add_diagnostic(
@@ -2216,10 +2206,6 @@ static void cc_register_parameter_symbols(CCSemaContext *context, const CCAstNod
     }
 }
 
-static bool cc_visit_compound_statement(CCSemaContext *context, const CCAstNode *statement) {
-    return cc_visit_compound_statement_with_scope(context, statement, true);
-}
-
 static bool cc_visit_compound_statement_with_scope(CCSemaContext *context, const CCAstNode *statement, bool push_scope) {
     size_t index;
     bool returns;
@@ -2253,7 +2239,7 @@ static bool cc_visit_statement(CCSemaContext *context, const CCAstNode *statemen
 
     switch (statement->kind) {
         case CC_AST_COMPOUND_STATEMENT:
-            return cc_visit_compound_statement(context, statement);
+            return cc_visit_compound_statement_with_scope(context, statement, true);
         case CC_AST_DECLARATION:
             cc_visit_declaration(context, statement, false);
             return false;
