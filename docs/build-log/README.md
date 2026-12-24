@@ -17,7 +17,7 @@ would rather see a real trade and a real bug than a tour of the feature list.
 4. [Diagnostics and checks](04-diagnostics-and-checks.md): a diagnostic is a
    span, not a string, and every rule the repository states in prose now has a
    table, a test, or a generated page behind it.
-5. [What the subset refuses](05-what-the-subset-refuses.md): the 16 programs
+5. [What the subset refuses](05-what-the-subset-refuses.md): the 19 programs
    in `tests/surface/`, the three diagnostics no program can reach, and why a
    located refusal is better than a guessed binary.
 

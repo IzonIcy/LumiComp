@@ -9,7 +9,7 @@
 5. `codegen.c` writes textual IR, one instruction per line, with type names such as `int[4][5]`.
 6. `x86.c` reads that IR text and writes AT&T assembly. `build.c` writes the assembly to a temporary file and runs `cc` on it.
 
-The line counts follow the same order: 866 for the lexer, 1,645 for the preprocessor, 1,820 for the parser, 2,630 for the checker, 1,597 for IR codegen, and 3,730 for the x86-64 backend. The tree is about 14,800 lines including headers.
+The line counts follow the same order: 866 for the lexer, 1,645 for the preprocessor, 1,824 for the parser, 2,956 for the checker, 1,602 for IR codegen, and 3,730 for the x86-64 backend. The tree is about 15,100 lines including headers.
 
 ## The decision
 

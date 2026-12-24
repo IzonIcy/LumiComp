@@ -20,11 +20,11 @@ Or go all the way to a binary:
 
 ## How it compares
 
-chibicc is the other small C compiler people read to learn how one works, and it still goes further: more of the language, self-hosting, and a longer track record. LumiComp covers a narrower subset and writes x86-64 assembly with no register allocation at all, every value in a stack slot, which makes the output correct before it is fast. That trade is deliberate: the backend is about 3,400 lines you can read in an afternoon. clang is the compiler to reach for when you want to build and run real C. Nothing here replaces it.
+chibicc is the other small C compiler people read to learn how one works, and it still goes further: more of the language, self-hosting, and a longer track record. LumiComp covers a narrower subset and writes x86-64 assembly with no register allocation at all, every value in a stack slot, which makes the output correct before it is fast. That trade is deliberate: the backend is about 3,700 lines you can read in an afternoon. clang is the compiler to reach for when you want to build and run real C. Nothing here replaces it.
 
 ## The pipeline
 
-Roughly 14,000 lines across `src/` and `include/`, one concern per file. Each
+About 15,000 lines across `src/` and `include/`, one concern per file. Each
 stage has its own subcommand, so you can stop and read the output anywhere.
 
 `lexer.c` turns bytes into tokens, `preprocessor.c` resolves includes and
@@ -102,10 +102,10 @@ endfunc
 
 `make test` runs the smoke suites, the golden IR diffs, the differential checks
 against clang, and the surface and invariant manifests. `make verify` adds the
-refusal rows, the static analyzer, and a check that the generated docs match
-their tables. The build is `-Werror`, so a new warning fails it. `make
-sanitizers` reruns the suites under ASan and UBSan, and `make fuzz` builds the
-portable harness.
+refusal rows and the static analyzer. `make docs-check` checks that the
+generated docs match their tables. The build is `-Werror`, so a new warning
+fails it. `make sanitizers` reruns the suites under ASan and UBSan, and `make
+fuzz` builds the portable harness.
 
 Golden files change only with an intentional codegen change:
 
