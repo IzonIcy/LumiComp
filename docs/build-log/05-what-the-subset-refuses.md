@@ -1,6 +1,6 @@
 # What the subset refuses, and where the list lives
 
-The compiler is not a C implementation, and the useful part of that sentence is the list. `docs/surface.md` is generated from `tests/surface/manifest.tsv`, and each row is a valid C program, the diagnostic LumiComp must print, and a note that clang accepts it. There are 16 rows.
+The compiler is not a C implementation, and the useful part of that sentence is the list. `docs/surface.md` is generated from `tests/surface/manifest.tsv`, and each row is a valid C program, the diagnostic LumiComp must print, and a note that clang accepts it. There are 19 rows.
 
 Some are limits of the backend:
 
