@@ -1,4 +1,5 @@
 #include "ccompiler/x86.h"
+#include "ccompiler/string_index.h"
 #include "ccompiler/util.h"
 
 #include <ctype.h>
@@ -120,15 +121,20 @@ typedef struct {
     CCAsmSymbol *locals;
     size_t local_count;
     size_t local_capacity;
+    CCStringIndex local_index;
     CCAsmSymbol *globals;
     size_t global_count;
     size_t global_capacity;
+    CCStringIndex global_index;
     CCAsmTypedef *typedefs;
     size_t typedef_count;
     size_t typedef_capacity;
+    CCStringIndex typedef_index;
     CCAsmFunction *functions;
     size_t function_count;
     size_t function_capacity;
+    CCStringIndex function_index;
+    CCStringIndex function_node_index;
     CCAsmString *strings;
     size_t string_count;
     size_t string_capacity;
@@ -145,7 +151,7 @@ typedef struct {
 } CCAsmContext;
 
 static CCAsmType cc_asm_type_from_text(CCAsmContext *context, const char *text);
-static const CCAstNode *cc_asm_find_function_node(const CCParseResult *parse_result, const char *name);
+static const CCAstNode *cc_asm_find_function_node(CCAsmContext *context, const char *name);
 static bool cc_asm_is_place_text(const char *text);
 
 static const char *const CC_ASM_INT_REGISTERS[7] = {"%rax", "%rcx", "%rdx", "%r8", "%r9", "%r10", "%r11"};
@@ -712,28 +718,32 @@ static CCAsmType cc_asm_type_arithmetic(CCAsmType left, CCAsmType right) {
 }
 
 static const CCAsmSymbol *cc_asm_lookup_symbol(const CCAsmContext *context, const char *name) {
-    size_t index;
+    size_t position;
 
     if (name == NULL) {
         return NULL;
     }
 
-    for (index = context->local_count; index > 0; index--) {
-        if (strcmp(context->locals[index - 1].name, name) == 0) {
-            return &context->locals[index - 1];
-        }
+    position = cc_string_index_find(&context->local_index, name);
+    if (position != CC_STRING_INDEX_NONE) {
+        return &context->locals[position];
     }
 
-    for (index = context->global_count; index > 0; index--) {
-        if (strcmp(context->globals[index - 1].name, name) == 0) {
-            return &context->globals[index - 1];
-        }
+    position = cc_string_index_find(&context->global_index, name);
+    if (position != CC_STRING_INDEX_NONE) {
+        return &context->globals[position];
     }
 
     return NULL;
 }
 
-static CCAsmSymbol *cc_asm_add_symbol(CCAsmSymbol **items, size_t *count, size_t *capacity, const char *name) {
+static CCAsmSymbol *cc_asm_add_symbol(
+    CCAsmSymbol **items,
+    size_t *count,
+    size_t *capacity,
+    CCStringIndex *index,
+    const char *name
+) {
     CCAsmSymbol *symbol;
 
     CC_GROW(*items, *count, *capacity, 16);
@@ -743,6 +753,7 @@ static CCAsmSymbol *cc_asm_add_symbol(CCAsmSymbol **items, size_t *count, size_t
     symbol->name = cc_duplicate_string(name);
     symbol->slot = -1;
     symbol->type = cc_asm_type_make(CC_ASM_SCALAR_VOID, 0);
+    cc_string_index_insert(index, symbol->name, *count);
     (*count)++;
     return symbol;
 }
@@ -760,7 +771,13 @@ static CCAsmSymbol *cc_asm_add_local(CCAsmContext *context, const char *name, CC
         slots = size > 8 ? (int)((size + 7) / 8) : 1;
     }
 
-    symbol = cc_asm_add_symbol(&context->locals, &context->local_count, &context->local_capacity, name);
+    symbol = cc_asm_add_symbol(
+        &context->locals,
+        &context->local_count,
+        &context->local_capacity,
+        &context->local_index,
+        name
+    );
     context->slot_count += slots;
     symbol->slot = context->slot_count - 1;
     symbol->type = type;
@@ -778,22 +795,22 @@ static void cc_asm_reset_locals(CCAsmContext *context) {
         memset(&context->locals[index], 0, sizeof(context->locals[index]));
     }
     context->local_count = 0;
+    cc_string_index_free(&context->local_index);
 }
 
 static const CCAsmFunction *cc_asm_lookup_function(const CCAsmContext *context, const char *name) {
-    size_t index;
+    size_t position;
 
     if (name == NULL) {
         return NULL;
     }
 
-    for (index = context->function_count; index > 0; index--) {
-        if (strcmp(context->functions[index - 1].name, name) == 0) {
-            return &context->functions[index - 1];
-        }
+    position = cc_string_index_find(&context->function_index, name);
+    if (position == CC_STRING_INDEX_NONE) {
+        return NULL;
     }
 
-    return NULL;
+    return &context->functions[position];
 }
 
 /* Parses the typed parameter list between the parentheses of an IR signature.
@@ -853,17 +870,16 @@ static void cc_asm_register_function(
     size_t parameter_count
 ) {
     CCAsmFunction *function;
-    size_t index;
+    size_t position;
 
-    for (index = 0; index < context->function_count; index++) {
-        if (strcmp(context->functions[index].name, name) == 0) {
-            free(context->functions[index].parameter_types);
-            function = &context->functions[index];
-            function->return_type = return_type;
-            function->parameter_types = parameter_types;
-            function->parameter_count = parameter_count;
-            return;
-        }
+    position = cc_string_index_find(&context->function_index, name);
+    if (position != CC_STRING_INDEX_NONE) {
+        function = &context->functions[position];
+        free(function->parameter_types);
+        function->return_type = return_type;
+        function->parameter_types = parameter_types;
+        function->parameter_count = parameter_count;
+        return;
     }
 
     CC_GROW(context->functions, context->function_count, context->function_capacity, 8);
@@ -873,19 +889,19 @@ static void cc_asm_register_function(
     function->return_type = return_type;
     function->parameter_types = parameter_types;
     function->parameter_count = parameter_count;
+    cc_string_index_insert(&context->function_index, function->name, context->function_count);
     context->function_count++;
 }
 
 static const CCAsmTypedef *cc_asm_lookup_typedef(const CCAsmContext *context, const char *name) {
-    size_t index;
+    size_t position;
 
-    for (index = context->typedef_count; index > 0; index--) {
-        if (strcmp(context->typedefs[index - 1].name, name) == 0) {
-            return &context->typedefs[index - 1];
-        }
+    position = cc_string_index_find(&context->typedef_index, name);
+    if (position == CC_STRING_INDEX_NONE) {
+        return NULL;
     }
 
-    return NULL;
+    return &context->typedefs[position];
 }
 
 static bool cc_asm_declarator_has_array(const CCAstNode *declarator) {
@@ -918,6 +934,7 @@ static void cc_asm_add_typedef(CCAsmContext *context, const char *name, const ch
     entry->spelled = cc_duplicate_string(type_text);
     entry->pointer_depth = pointer_depth;
     entry->is_array = is_array;
+    cc_string_index_insert(&context->typedef_index, entry->name, context->typedef_count);
     context->typedef_count++;
 }
 
@@ -1527,18 +1544,16 @@ static CCAsmType cc_asm_operand_type(CCAsmContext *context, CCAsmSlice operand) 
  * becomes a new local slot. Looking at locals alone here would give a global a
  * private stack slot when the body assigns to it. */
 static CCAsmSymbol *cc_asm_require_symbol(CCAsmContext *context, const char *name) {
-    size_t index;
+    size_t position;
 
-    for (index = context->local_count; index > 0; index--) {
-        if (strcmp(context->locals[index - 1].name, name) == 0) {
-            return &context->locals[index - 1];
-        }
+    position = cc_string_index_find(&context->local_index, name);
+    if (position != CC_STRING_INDEX_NONE) {
+        return &context->locals[position];
     }
 
-    for (index = context->global_count; index > 0; index--) {
-        if (strcmp(context->globals[index - 1].name, name) == 0) {
-            return &context->globals[index - 1];
-        }
+    position = cc_string_index_find(&context->global_index, name);
+    if (position != CC_STRING_INDEX_NONE) {
+        return &context->globals[position];
     }
 
     return cc_asm_add_local(context, name, cc_asm_type_make(CC_ASM_SCALAR_I64, 0));
@@ -3025,7 +3040,7 @@ static void cc_asm_emit_function(CCAsmContext *context, CCAsmSlice signature, ch
     }
 
     context->function_name = name;
-    context->function_node = cc_asm_find_function_node(context->parse_result, name);
+    context->function_node = cc_asm_find_function_node(context, name);
     context->function_return_type = return_type;
     cc_asm_reset_locals(context);
     context->slot_count = 0;
@@ -3272,23 +3287,19 @@ static void cc_asm_emit_function(CCAsmContext *context, CCAsmSlice signature, ch
     free(name);
 }
 
-static const CCAstNode *cc_asm_find_function_node(const CCParseResult *parse_result, const char *name) {
-    size_t index;
+static const CCAstNode *cc_asm_find_function_node(CCAsmContext *context, const char *name) {
+    size_t position;
 
-    if (parse_result == NULL || parse_result->translation_unit == NULL || name == NULL) {
+    if (context->parse_result == NULL || context->parse_result->translation_unit == NULL || name == NULL) {
         return NULL;
     }
 
-    for (index = 0; index < parse_result->translation_unit->child_count; index++) {
-        const CCAstNode *child;
-
-        child = parse_result->translation_unit->children[index];
-        if (child->kind == CC_AST_FUNCTION_DEFINITION && child->text != NULL && strcmp(child->text, name) == 0) {
-            return child;
-        }
+    position = cc_string_index_find(&context->function_node_index, name);
+    if (position == CC_STRING_INDEX_NONE) {
+        return NULL;
     }
 
-    return NULL;
+    return context->parse_result->translation_unit->children[position];
 }
 
 static char **cc_asm_split_lines(const char *text, size_t *count_out) {
@@ -3495,6 +3506,19 @@ void cc_x86_translation_unit(const CCParseResult *parse_result, const char *ir_t
     memset(result, 0, sizeof(*result));
     context.parse_result = parse_result;
 
+    if (parse_result->translation_unit != NULL) {
+        for (index = 0; index < parse_result->translation_unit->child_count; index++) {
+            const CCAstNode *child;
+
+            child = parse_result->translation_unit->children[index];
+            if (child->kind == CC_AST_FUNCTION_DEFINITION
+                && child->text != NULL
+                && cc_string_index_find(&context.function_node_index, child->text) == CC_STRING_INDEX_NONE) {
+                cc_string_index_insert(&context.function_node_index, child->text, index);
+            }
+        }
+    }
+
     cc_asm_collect_typedefs(&context);
     lines = cc_asm_split_lines(ir_text == NULL ? "" : ir_text, &line_count);
 
@@ -3584,7 +3608,13 @@ void cc_x86_translation_unit(const CCParseResult *parse_result, const char *ir_t
 
             name_text = cc_asm_slice_dup(name_slice);
             type_text = cc_asm_slice_dup(type_slice);
-            symbol = cc_asm_add_symbol(&context.globals, &context.global_count, &context.global_capacity, name_text);
+            symbol = cc_asm_add_symbol(
+                &context.globals,
+                &context.global_count,
+                &context.global_capacity,
+                &context.global_index,
+                name_text
+            );
             symbol->type = cc_asm_type_from_text(&context, type_text);
             symbol->global_label = cc_format_string("%s%s", CC_ASM_GLOBAL_PREFIX, name_text);
             symbol->declared = true;
@@ -3720,6 +3750,11 @@ void cc_x86_translation_unit(const CCParseResult *parse_result, const char *ir_t
         free(lines[index]);
     }
     free(lines);
+    cc_string_index_free(&context.local_index);
+    cc_string_index_free(&context.global_index);
+    cc_string_index_free(&context.typedef_index);
+    cc_string_index_free(&context.function_index);
+    cc_string_index_free(&context.function_node_index);
 }
 
 void cc_x86_result_free(CCX86Result *result) {
