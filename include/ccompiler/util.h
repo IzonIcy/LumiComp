@@ -18,6 +18,7 @@ void cc_builder_append_char(CCStringBuilder *builder, char ch);
 /* Appends formatted text, growing the builder when the result does not fit
  * the stack buffer. Returns false when the format itself fails. */
 bool cc_builder_append_vformat(CCStringBuilder *builder, const char *format, va_list args);
+bool cc_builder_append_vformat_line(CCStringBuilder *builder, const char *format, va_list args);
 char *cc_builder_take_string(CCStringBuilder *builder);
 
 typedef struct {
@@ -33,7 +34,8 @@ typedef enum {
     CC_FILE_SEEK_FAILED,
     CC_FILE_LENGTH_FAILED,
     CC_FILE_REWIND_FAILED,
-    CC_FILE_SHORT_READ
+    CC_FILE_SHORT_READ,
+    CC_FILE_TOO_LARGE
 } CCFileStatus;
 
 /* Reads the whole file at path into memory. Only regular files are readable:

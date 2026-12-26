@@ -54,6 +54,7 @@ struct CCSemaType {
     size_t parameter_count;
     CCSemaRecordField *fields;
     size_t field_count;
+    CCStringIndex field_index;
     char *tag_name;
     size_t size;
     size_t alignment;
@@ -139,6 +140,28 @@ typedef struct {
 } CCSwitchRecord;
 
 typedef struct {
+    const void *key;
+    size_t position;
+} CCPointerIndexEntry;
+
+typedef struct {
+    CCPointerIndexEntry *entries;
+    size_t capacity;
+    size_t count;
+} CCPointerIndex;
+
+typedef struct {
+    uint64_t hash;
+    size_t position;
+} CCSignatureIndexEntry;
+
+typedef struct {
+    CCSignatureIndexEntry *entries;
+    size_t capacity;
+    size_t count;
+} CCSignatureIndex;
+
+typedef struct {
     const CCParseResult *parse_result;
     CCDiagnosticBuffer diagnostics;
     CCScope *scopes;
@@ -147,6 +170,9 @@ typedef struct {
     CCSemaType **owned_types;
     size_t owned_type_count;
     size_t owned_type_capacity;
+    CCPointerIndex pointer_index;
+    CCSignatureIndex signature_index;
+    CCStringIndex defined_label_index;
     size_t function_count;
     size_t global_count;
     size_t typedef_count;
@@ -184,7 +210,209 @@ static const CCSemaType cc_double_type = { .kind = CC_SEMA_TYPE_DOUBLE };
 
 static bool cc_type_equal(const CCSemaType *left, const CCSemaType *right);
 
+static size_t cc_pointer_index_hash(const void *key) {
+    uint64_t value;
 
+    value = (uint64_t)(uintptr_t)key;
+    value ^= value >> 33;
+    value *= UINT64_C(0xff51afd7ed558ccd);
+    value ^= value >> 33;
+    return (size_t)value;
+}
+
+static void cc_pointer_index_free(CCPointerIndex *index) {
+    free(index->entries);
+    memset(index, 0, sizeof(*index));
+}
+
+static size_t cc_pointer_index_find(const CCPointerIndex *index, const void *key) {
+    size_t slot;
+
+    if (index->capacity == 0) {
+        return CC_STRING_INDEX_NONE;
+    }
+
+    slot = cc_pointer_index_hash(key) & (index->capacity - 1);
+    while (index->entries[slot].key != NULL) {
+        if (index->entries[slot].key == key) {
+            return index->entries[slot].position;
+        }
+        slot = (slot + 1) & (index->capacity - 1);
+    }
+
+    return CC_STRING_INDEX_NONE;
+}
+
+static void cc_pointer_index_rehash(CCPointerIndex *index, size_t new_capacity) {
+    CCPointerIndexEntry *old_entries;
+    size_t old_capacity;
+    size_t slot;
+
+    old_entries = index->entries;
+    old_capacity = index->capacity;
+
+    index->entries = cc_reallocate_or_die(NULL, new_capacity * sizeof(*index->entries));
+    memset(index->entries, 0, new_capacity * sizeof(*index->entries));
+    index->capacity = new_capacity;
+
+    for (slot = 0; slot < old_capacity; slot++) {
+        size_t target;
+
+        if (old_entries[slot].key == NULL) {
+            continue;
+        }
+
+        target = cc_pointer_index_hash(old_entries[slot].key) & (new_capacity - 1);
+        while (index->entries[target].key != NULL) {
+            target = (target + 1) & (new_capacity - 1);
+        }
+        index->entries[target] = old_entries[slot];
+    }
+
+    free(old_entries);
+}
+
+static void cc_pointer_index_insert(CCPointerIndex *index, const void *key, size_t position) {
+    size_t slot;
+
+    if (index->capacity != 0) {
+        slot = cc_pointer_index_hash(key) & (index->capacity - 1);
+        while (index->entries[slot].key != NULL) {
+            if (index->entries[slot].key == key) {
+                index->entries[slot].position = position;
+                return;
+            }
+            slot = (slot + 1) & (index->capacity - 1);
+        }
+    }
+
+    if ((index->count + 1) * 2 > index->capacity) {
+        cc_pointer_index_rehash(index, index->capacity == 0 ? 64 : index->capacity * 2);
+    }
+
+    slot = cc_pointer_index_hash(key) & (index->capacity - 1);
+    while (index->entries[slot].key != NULL) {
+        slot = (slot + 1) & (index->capacity - 1);
+    }
+    index->entries[slot].key = key;
+    index->entries[slot].position = position;
+    index->count++;
+}
+
+static uint64_t cc_signature_hash(
+    const CCSemaType *return_type,
+    const CCSemaType *const *parameters,
+    size_t parameter_count,
+    bool variadic
+) {
+    uint64_t hash;
+    size_t index;
+
+    hash = UINT64_C(14695981039346656037);
+    hash ^= (uint64_t)(uintptr_t)return_type;
+    hash *= UINT64_C(1099511628211);
+    hash ^= (uint64_t)variadic;
+    hash *= UINT64_C(1099511628211);
+    hash ^= (uint64_t)parameter_count;
+    hash *= UINT64_C(1099511628211);
+    for (index = 0; index < parameter_count; index++) {
+        hash ^= (uint64_t)(uintptr_t)parameters[index];
+        hash *= UINT64_C(1099511628211);
+    }
+    return hash;
+}
+
+static void cc_signature_index_free(CCSignatureIndex *index) {
+    free(index->entries);
+    memset(index, 0, sizeof(*index));
+}
+
+static size_t cc_signature_index_find(
+    const CCSignatureIndex *index,
+    CCSemaType *const *owned_types,
+    const CCSemaType *return_type,
+    const CCSemaType *const *parameters,
+    size_t parameter_count,
+    bool variadic,
+    uint64_t hash
+) {
+    size_t slot;
+
+    if (index->capacity == 0) {
+        return CC_STRING_INDEX_NONE;
+    }
+
+    slot = (size_t)hash & (index->capacity - 1);
+    while (index->entries[slot].position != CC_STRING_INDEX_NONE) {
+        if (index->entries[slot].hash == hash) {
+            const CCSemaType *candidate;
+            size_t parameter_index;
+            bool same;
+
+            candidate = owned_types[index->entries[slot].position];
+            same = candidate->kind == CC_SEMA_TYPE_FUNCTION
+                && cc_type_equal(candidate->base, return_type)
+                && candidate->variadic == variadic
+                && candidate->parameter_count == parameter_count;
+            for (parameter_index = 0; same && parameter_index < parameter_count; parameter_index++) {
+                if (!cc_type_equal(candidate->parameters[parameter_index], parameters[parameter_index])) {
+                    same = false;
+                }
+            }
+            if (same) {
+                return index->entries[slot].position;
+            }
+        }
+        slot = (slot + 1) & (index->capacity - 1);
+    }
+
+    return CC_STRING_INDEX_NONE;
+}
+
+static void cc_signature_index_rehash(CCSignatureIndex *index, size_t new_capacity) {
+    CCSignatureIndexEntry *old_entries;
+    size_t old_capacity;
+    size_t slot;
+
+    old_entries = index->entries;
+    old_capacity = index->capacity;
+
+    index->entries = cc_reallocate_or_die(NULL, new_capacity * sizeof(*index->entries));
+    memset(index->entries, 0xFF, new_capacity * sizeof(*index->entries));
+    index->capacity = new_capacity;
+
+    for (slot = 0; slot < old_capacity; slot++) {
+        size_t target;
+
+        if (old_entries[slot].position == CC_STRING_INDEX_NONE) {
+            continue;
+        }
+
+        target = (size_t)old_entries[slot].hash & (new_capacity - 1);
+        while (index->entries[target].position != CC_STRING_INDEX_NONE) {
+            target = (target + 1) & (new_capacity - 1);
+        }
+        index->entries[target] = old_entries[slot];
+    }
+
+    free(old_entries);
+}
+
+static void cc_signature_index_insert(CCSignatureIndex *index, uint64_t hash, size_t position) {
+    size_t slot;
+
+    if ((index->count + 1) * 2 > index->capacity) {
+        cc_signature_index_rehash(index, index->capacity == 0 ? 64 : index->capacity * 2);
+    }
+
+    slot = (size_t)hash & (index->capacity - 1);
+    while (index->entries[slot].position != CC_STRING_INDEX_NONE) {
+        slot = (slot + 1) & (index->capacity - 1);
+    }
+    index->entries[slot].hash = hash;
+    index->entries[slot].position = position;
+    index->count++;
+}
 
 static void cc_add_diagnostic(CCSemaContext *context, CCSpan span, const char *format, ...) {
     va_list args;
@@ -194,37 +422,24 @@ static void cc_add_diagnostic(CCSemaContext *context, CCSpan span, const char *f
     va_end(args);
 }
 
-static const CCLabelRecord *cc_find_label_record(const CCLabelRecord *items, size_t count, const char *name) {
-    size_t index;
-
-    if (name == NULL) {
-        return NULL;
-    }
-
-    for (index = 0; index < count; index++) {
-        if (strcmp(items[index].name, name) == 0) {
-            return &items[index];
-        }
-    }
-
-    return NULL;
-}
-
 static void cc_add_defined_label(CCSemaContext *context, const char *name, CCSpan span) {
+    size_t position;
+
     if (name == NULL || name[0] == '\0') {
         return;
     }
 
-    if (cc_find_label_record(context->defined_labels, context->defined_label_count, name) != NULL) {
+    position = cc_string_index_find(&context->defined_label_index, name);
+    if (position != CC_STRING_INDEX_NONE) {
         const CCLabelRecord *existing;
 
-        existing = cc_find_label_record(context->defined_labels, context->defined_label_count, name);
+        existing = &context->defined_labels[position];
         cc_add_diagnostic(
             context,
             span,
-            "redefinition of label '%s' (previous definition on line %zu)",
+            "redefinition of label '%s' (previous definition on line %u)",
             name,
-            existing == NULL ? 0 : existing->span.line
+            existing->span.line
         );
         return;
     }
@@ -233,6 +448,11 @@ static void cc_add_defined_label(CCSemaContext *context, const char *name, CCSpa
 
     context->defined_labels[context->defined_label_count].name = cc_duplicate_string(name);
     context->defined_labels[context->defined_label_count].span = span;
+    cc_string_index_insert(
+        &context->defined_label_index,
+        context->defined_labels[context->defined_label_count].name,
+        context->defined_label_count
+    );
     context->defined_label_count++;
 }
 
@@ -259,6 +479,11 @@ static void cc_clear_label_records(CCLabelRecord **items, size_t *count, size_t 
     *items = NULL;
     *count = 0;
     *capacity = 0;
+}
+
+static void cc_clear_defined_labels(CCSemaContext *context) {
+    cc_clear_label_records(&context->defined_labels, &context->defined_label_count, &context->defined_label_capacity);
+    cc_string_index_free(&context->defined_label_index);
 }
 
 static void cc_push_switch_record(CCSemaContext *context) {
@@ -290,7 +515,7 @@ static void cc_record_switch_case(CCSemaContext *context, long long value, CCSpa
             cc_add_diagnostic(
                 context,
                 span,
-                "duplicate case value %lld (previous case on line %zu)",
+                "duplicate case value %lld (previous case on line %u)",
                 value,
                 record->case_spans[index].line
             );
@@ -321,7 +546,7 @@ static void cc_record_switch_default(CCSemaContext *context, CCSpan span) {
         cc_add_diagnostic(
             context,
             span,
-            "duplicate default label (previous default on line %zu)",
+            "duplicate default label (previous default on line %u)",
             record->default_span.line
         );
         return;
@@ -531,39 +756,14 @@ static const CCSemaType *cc_take_owned_type(CCSemaContext *context, CCSemaType *
 }
 
 static const CCSemaType *cc_find_pointer_type(const CCSemaContext *context, const CCSemaType *base) {
-    size_t index;
+    size_t position;
 
-    for (index = 0; index < context->owned_type_count; index++) {
-        const CCSemaType *candidate;
-
-        candidate = context->owned_types[index];
-        if (candidate->kind == CC_SEMA_TYPE_POINTER && candidate->base == base) {
-            return candidate;
-        }
+    position = cc_pointer_index_find(&context->pointer_index, base);
+    if (position == CC_STRING_INDEX_NONE) {
+        return NULL;
     }
 
-    return NULL;
-}
-
-static bool cc_parameter_lists_equal(
-    const CCSemaType *const *left_parameters,
-    size_t left_count,
-    const CCSemaType *const *right_parameters,
-    size_t right_count
-) {
-    size_t index;
-
-    if (left_count != right_count) {
-        return false;
-    }
-
-    for (index = 0; index < left_count; index++) {
-        if (!cc_type_equal(left_parameters[index], right_parameters[index])) {
-            return false;
-        }
-    }
-
-    return true;
+    return context->owned_types[position];
 }
 
 static const CCSemaType *cc_find_function_type(
@@ -573,26 +773,24 @@ static const CCSemaType *cc_find_function_type(
     size_t parameter_count,
     bool variadic
 ) {
-    size_t index;
+    uint64_t hash;
+    size_t position;
 
-    for (index = 0; index < context->owned_type_count; index++) {
-        const CCSemaType *candidate;
-
-        candidate = context->owned_types[index];
-        if (candidate->kind != CC_SEMA_TYPE_FUNCTION) {
-            continue;
-        }
-
-        if (!cc_type_equal(candidate->base, return_type)
-            || candidate->variadic != variadic
-            || !cc_parameter_lists_equal(candidate->parameters, candidate->parameter_count, parameters, parameter_count)) {
-            continue;
-        }
-
-        return candidate;
+    hash = cc_signature_hash(return_type, parameters, parameter_count, variadic);
+    position = cc_signature_index_find(
+        &context->signature_index,
+        context->owned_types,
+        return_type,
+        parameters,
+        parameter_count,
+        variadic,
+        hash
+    );
+    if (position == CC_STRING_INDEX_NONE) {
+        return NULL;
     }
 
-    return NULL;
+    return context->owned_types[position];
 }
 
 static size_t cc_align_up(size_t value, size_t alignment) {
@@ -673,7 +871,7 @@ static CCSemaType *cc_new_record_type(CCSemaContext *context, bool is_union, con
 }
 
 static const CCSemaRecordField *cc_find_record_field(const CCSemaType *record_type, const char *name) {
-    size_t index;
+    size_t position;
 
     if (record_type == NULL
         || record_type->kind != CC_SEMA_TYPE_RECORD
@@ -682,13 +880,12 @@ static const CCSemaRecordField *cc_find_record_field(const CCSemaType *record_ty
         return NULL;
     }
 
-    for (index = 0; index < record_type->field_count; index++) {
-        if (strcmp(record_type->fields[index].name, name) == 0) {
-            return &record_type->fields[index];
-        }
+    position = cc_string_index_find(&record_type->field_index, name);
+    if (position == CC_STRING_INDEX_NONE) {
+        return NULL;
     }
 
-    return NULL;
+    return &record_type->fields[position];
 }
 
 static const CCSemaType *cc_new_pointer_type(CCSemaContext *context, const CCSemaType *base) {
@@ -707,13 +904,20 @@ static const CCSemaType *cc_new_pointer_type(CCSemaContext *context, const CCSem
     type->parameter_count = 0;
     type->fields = NULL;
     type->field_count = 0;
+    type->field_index = (CCStringIndex){0};
     type->tag_name = NULL;
     type->size = 0;
     type->alignment = 0;
     type->variadic = false;
     type->is_union = false;
     type->complete = true;
-    return cc_take_owned_type(context, type);
+    {
+        const CCSemaType *owned;
+
+        owned = cc_take_owned_type(context, type);
+        cc_pointer_index_insert(&context->pointer_index, base, context->owned_type_count - 1);
+        return owned;
+    }
 }
 
 static const CCSemaType *cc_new_function_type(
@@ -747,13 +951,22 @@ static const CCSemaType *cc_new_function_type(
     type->parameter_count = parameter_count;
     type->fields = NULL;
     type->field_count = 0;
+    type->field_index = (CCStringIndex){0};
     type->tag_name = NULL;
     type->size = 0;
     type->alignment = 0;
     type->variadic = variadic;
     type->is_union = false;
     type->complete = true;
-    return cc_take_owned_type(context, type);
+    {
+        const CCSemaType *owned;
+        uint64_t hash;
+
+        owned = cc_take_owned_type(context, type);
+        hash = cc_signature_hash(return_type, parameters, parameter_count, variadic);
+        cc_signature_index_insert(&context->signature_index, hash, context->owned_type_count - 1);
+        return owned;
+    }
 }
 
 static const CCSemaType *cc_pointer_to_char(CCSemaContext *context) {
@@ -1081,7 +1294,6 @@ static const CCSemaType *cc_resolve_record_specifier(CCSemaContext *context, con
             const char *field_name;
             size_t field_size;
             size_t field_alignment;
-            size_t existing_index;
             bool duplicate;
             size_t field_offset;
 
@@ -1122,13 +1334,7 @@ static const CCSemaType *cc_resolve_record_specifier(CCSemaContext *context, con
                 continue;
             }
 
-            duplicate = false;
-            for (existing_index = 0; existing_index < field_count; existing_index++) {
-                if (strcmp(fields[existing_index].name, field_name) == 0) {
-                    duplicate = true;
-                    break;
-                }
-            }
+            duplicate = cc_string_index_find(&mutable_record_type->field_index, field_name) != CC_STRING_INDEX_NONE;
             if (duplicate) {
                 cc_add_diagnostic(context, declarator->span, "duplicate field '%s' in %s", field_name, cc_type_name(record_type));
                 continue;
@@ -1152,6 +1358,7 @@ static const CCSemaType *cc_resolve_record_specifier(CCSemaContext *context, con
             fields[field_count].type = field_type;
             fields[field_count].offset = field_offset;
             fields[field_count].span = declarator->span;
+            cc_string_index_insert(&mutable_record_type->field_index, fields[field_count].name, field_count);
             field_count++;
         }
     }
@@ -1428,7 +1635,7 @@ static CCSymbol *cc_add_symbol_to_current_scope(
             cc_add_diagnostic(
                 context,
                 span,
-                "conflicting declaration of '%s' (previous declaration on line %zu)",
+                "conflicting declaration of '%s' (previous declaration on line %u)",
                 name,
                 existing->span.line
             );
@@ -1440,7 +1647,7 @@ static CCSymbol *cc_add_symbol_to_current_scope(
                 cc_add_diagnostic(
                     context,
                     span,
-                    "conflicting function declaration for '%s' (previous declaration on line %zu)",
+                    "conflicting function declaration for '%s' (previous declaration on line %u)",
                     name,
                     existing->span.line
                 );
@@ -1451,7 +1658,7 @@ static CCSymbol *cc_add_symbol_to_current_scope(
                 cc_add_diagnostic(
                     context,
                     span,
-                    "redefinition of function '%s' (previous definition on line %zu)",
+                    "redefinition of function '%s' (previous definition on line %u)",
                     name,
                     existing->span.line
                 );
@@ -1477,7 +1684,7 @@ static CCSymbol *cc_add_symbol_to_current_scope(
                 cc_add_diagnostic(
                     context,
                     span,
-                    "redefinition of '%s' (previous definition on line %zu)",
+                    "redefinition of '%s' (previous definition on line %u)",
                     name,
                     existing->span.line
                 );
@@ -1494,7 +1701,7 @@ static CCSymbol *cc_add_symbol_to_current_scope(
         cc_add_diagnostic(
             context,
             span,
-            "redeclaration of '%s' in the same scope (previous declaration on line %zu)",
+            "redeclaration of '%s' in the same scope (previous declaration on line %u)",
             name,
             existing->span.line
         );
@@ -2844,7 +3051,7 @@ static void cc_visit_function_definition(CCSemaContext *context, const CCAstNode
     saved_function_name = context->current_function_name;
     context->current_return_type = function_type->base;
     context->current_function_name = function->text;
-    cc_clear_label_records(&context->defined_labels, &context->defined_label_count, &context->defined_label_capacity);
+    cc_clear_defined_labels(context);
     cc_clear_label_records(&context->goto_references, &context->goto_reference_count, &context->goto_reference_capacity);
     cc_clear_switch_records(context);
 
@@ -2856,14 +3063,10 @@ static void cc_visit_function_definition(CCSemaContext *context, const CCAstNode
         : cc_visit_statement(context, body);
 
     for (size_t goto_index = 0; goto_index < context->goto_reference_count; goto_index++) {
-        const CCLabelRecord *target;
+        size_t position;
 
-        target = cc_find_label_record(
-            context->defined_labels,
-            context->defined_label_count,
-            context->goto_references[goto_index].name
-        );
-        if (target == NULL) {
+        position = cc_string_index_find(&context->defined_label_index, context->goto_references[goto_index].name);
+        if (position == CC_STRING_INDEX_NONE) {
             cc_add_diagnostic(
                 context,
                 context->goto_references[goto_index].span,
@@ -2884,7 +3087,7 @@ static void cc_visit_function_definition(CCSemaContext *context, const CCAstNode
         );
     }
 
-    cc_clear_label_records(&context->defined_labels, &context->defined_label_count, &context->defined_label_capacity);
+    cc_clear_defined_labels(context);
     cc_clear_label_records(&context->goto_references, &context->goto_reference_count, &context->goto_reference_capacity);
     cc_clear_switch_records(context);
     context->current_return_type = saved_return_type;
@@ -2925,9 +3128,11 @@ void cc_sema_check_translation_unit(const CCParseResult *parse_result, CCSemaRes
         cc_pop_scope(&context);
     }
     free(context.scopes);
-    cc_clear_label_records(&context.defined_labels, &context.defined_label_count, &context.defined_label_capacity);
+    cc_clear_defined_labels(&context);
     cc_clear_label_records(&context.goto_references, &context.goto_reference_count, &context.goto_reference_capacity);
     cc_clear_switch_records(&context);
+    cc_pointer_index_free(&context.pointer_index);
+    cc_signature_index_free(&context.signature_index);
 
     for (index = 0; index < context.owned_type_count; index++) {
         size_t field_index;
@@ -2935,6 +3140,7 @@ void cc_sema_check_translation_unit(const CCParseResult *parse_result, CCSemaRes
         for (field_index = 0; field_index < context.owned_types[index]->field_count; field_index++) {
             free(context.owned_types[index]->fields[field_index].name);
         }
+        cc_string_index_free(&context.owned_types[index]->field_index);
         free(context.owned_types[index]->fields);
         free((void *)context.owned_types[index]->parameters);
         free(context.owned_types[index]->tag_name);
