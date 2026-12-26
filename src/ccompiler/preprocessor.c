@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "ccompiler/preprocessor.h"
+#include "ccompiler/string_index.h"
 #include "ccompiler/util.h"
 
 #include <ctype.h>
@@ -45,6 +46,7 @@ typedef struct {
     CCMacro *macros;
     size_t macro_count;
     size_t macro_capacity;
+    CCStringIndex macro_index;
     CCConditionalFrame *conditionals;
     size_t conditional_count;
     size_t conditional_capacity;
@@ -144,32 +146,41 @@ static void cc_free_macro(CCMacro *macro) {
 }
 
 static CCMacro *cc_find_macro(CCPreprocessor *preprocessor, const char *name) {
-    size_t index;
+    size_t position;
 
-    for (index = 0; index < preprocessor->macro_count; index++) {
-        if (strcmp(preprocessor->macros[index].name, name) == 0) {
-            return &preprocessor->macros[index];
-        }
+    position = cc_string_index_find(&preprocessor->macro_index, name);
+    if (position == CC_STRING_INDEX_NONE) {
+        return NULL;
     }
 
-    return NULL;
+    return &preprocessor->macros[position];
+}
+
+static void cc_rebuild_macro_index(CCPreprocessor *preprocessor) {
+    size_t index;
+
+    cc_string_index_free(&preprocessor->macro_index);
+    for (index = 0; index < preprocessor->macro_count; index++) {
+        cc_string_index_insert(&preprocessor->macro_index, preprocessor->macros[index].name, index);
+    }
 }
 
 static void cc_remove_macro(CCPreprocessor *preprocessor, const char *name) {
-    size_t index;
+    size_t position;
 
-    for (index = 0; index < preprocessor->macro_count; index++) {
-        if (strcmp(preprocessor->macros[index].name, name) == 0) {
-            cc_free_macro(&preprocessor->macros[index]);
-            memmove(
-                &preprocessor->macros[index],
-                &preprocessor->macros[index + 1],
-                (preprocessor->macro_count - index - 1) * sizeof(*preprocessor->macros)
-            );
-            preprocessor->macro_count--;
-            return;
-        }
+    position = cc_string_index_find(&preprocessor->macro_index, name);
+    if (position == CC_STRING_INDEX_NONE) {
+        return;
     }
+
+    cc_free_macro(&preprocessor->macros[position]);
+    memmove(
+        &preprocessor->macros[position],
+        &preprocessor->macros[position + 1],
+        (preprocessor->macro_count - position - 1) * sizeof(*preprocessor->macros)
+    );
+    preprocessor->macro_count--;
+    cc_rebuild_macro_index(preprocessor);
 }
 
 static void cc_store_macro(CCPreprocessor *preprocessor, CCMacro macro) {
@@ -179,12 +190,15 @@ static void cc_store_macro(CCPreprocessor *preprocessor, CCMacro macro) {
     if (existing != NULL) {
         cc_free_macro(existing);
         *existing = macro;
+        cc_rebuild_macro_index(preprocessor);
         return;
     }
 
     CC_GROW(preprocessor->macros, preprocessor->macro_count, preprocessor->macro_capacity, 8);
 
-    preprocessor->macros[preprocessor->macro_count++] = macro;
+    preprocessor->macros[preprocessor->macro_count] = macro;
+    cc_string_index_insert(&preprocessor->macro_index, macro.name, preprocessor->macro_count);
+    preprocessor->macro_count++;
 }
 
 static size_t cc_skip_spaces(const char *text, size_t length, size_t index) {
@@ -691,6 +705,8 @@ static char *cc_expand_text(CCPreprocessor *preprocessor, const char *text, size
         if (cc_is_identifier_start(ch)) {
             size_t start;
             size_t name_end;
+            size_t name_length;
+            char stack_buffer[128];
             char *identifier;
             CCMacro *macro;
 
@@ -700,12 +716,21 @@ static char *cc_expand_text(CCPreprocessor *preprocessor, const char *text, size
                 index++;
             }
             name_end = index;
+            name_length = name_end - start;
 
-            identifier = cc_duplicate_range(text + start, name_end - start);
+            if (name_length < sizeof(stack_buffer)) {
+                identifier = stack_buffer;
+            } else {
+                identifier = cc_reallocate_or_die(NULL, name_length + 1);
+            }
+            memcpy(identifier, text + start, name_length);
+            identifier[name_length] = '\0';
             macro = cc_find_macro(preprocessor, identifier);
             if (macro == NULL || macro->expanding) {
-                cc_builder_append_range(&builder, text + start, name_end - start);
-                free(identifier);
+                cc_builder_append_range(&builder, text + start, name_length);
+                if (identifier != stack_buffer) {
+                    free(identifier);
+                }
                 continue;
             }
 
@@ -717,7 +742,9 @@ static char *cc_expand_text(CCPreprocessor *preprocessor, const char *text, size
                 macro->expanding = false;
                 cc_builder_append_cstring(&builder, expanded);
                 free(expanded);
-                free(identifier);
+                if (identifier != stack_buffer) {
+                    free(identifier);
+                }
                 continue;
             }
 
@@ -727,8 +754,10 @@ static char *cc_expand_text(CCPreprocessor *preprocessor, const char *text, size
 
                 after_name = cc_skip_spaces(text, length, name_end);
                 if (after_name >= length || text[after_name] != '(') {
-                    cc_builder_append_range(&builder, text + start, name_end - start);
-                    free(identifier);
+                    cc_builder_append_range(&builder, text + start, name_length);
+                    if (identifier != stack_buffer) {
+                        free(identifier);
+                    }
                     continue;
                 }
 
@@ -738,7 +767,9 @@ static char *cc_expand_text(CCPreprocessor *preprocessor, const char *text, size
                 free(expanded);
             }
 
-            free(identifier);
+            if (identifier != stack_buffer) {
+                free(identifier);
+            }
             continue;
         }
 
@@ -1630,6 +1661,7 @@ void cc_preprocess_file(const char *path, CCPreprocessResult *result) {
     while (preprocessor.macro_count > 0) {
         cc_free_macro(&preprocessor.macros[--preprocessor.macro_count]);
     }
+    cc_string_index_free(&preprocessor.macro_index);
     free(preprocessor.macros);
     free(preprocessor.conditionals);
     cc_pragma_once_free(&preprocessor.pragma_once_files);
