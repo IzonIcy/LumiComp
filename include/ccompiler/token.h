@@ -3,12 +3,16 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
+/* Spans are 32-bit so a token stays small in the token array. A source file
+ * must fit in 4 GiB, and a line, column, or token length must fit in
+ * UINT32_MAX; larger inputs are refused when the file is read. */
 typedef struct {
-    size_t offset;
-    size_t line;
-    size_t column;
-    size_t length;
+    uint32_t offset;
+    uint32_t line;
+    uint32_t column;
+    uint32_t length;
 } CCSpan;
 
 typedef enum {

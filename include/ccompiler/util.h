@@ -33,7 +33,8 @@ typedef enum {
     CC_FILE_SEEK_FAILED,
     CC_FILE_LENGTH_FAILED,
     CC_FILE_REWIND_FAILED,
-    CC_FILE_SHORT_READ
+    CC_FILE_SHORT_READ,
+    CC_FILE_TOO_LARGE
 } CCFileStatus;
 
 /* Reads the whole file at path into memory. Only regular files are readable:

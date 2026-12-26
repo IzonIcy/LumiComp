@@ -10,7 +10,7 @@ Some are limits of the backend:
 - A cast to single precision is refused, while `float` objects and literals are accepted.
 - Arrays over four dimensions, arrays with a non-constant size, typedefs of array types, and declarators that mix pointers and arrays are refused.
 
-Others are front-end limits: bit-fields, flexible array members, struct parameters by value, function pointer initializers, and system include paths all stop at an earlier stage.
+Others are front-end limits: bit-fields, flexible array members, struct parameters by value, function pointer initializers, system include paths, and source files over 4 GiB all stop at an earlier stage. Token spans are 32-bit, so a larger file is refused when it is read.
 
 ## Why refuse
 

@@ -355,11 +355,11 @@ static char *cc_user_label_name(const CCCodegenContext *context, const char *lab
 }
 
 static char *cc_case_label_name(const CCAstNode *statement) {
-    return cc_format_string("switch.case.%zu", statement == NULL ? 0 : statement->span.offset);
+    return cc_format_string("switch.case.%u", statement == NULL ? 0u : statement->span.offset);
 }
 
 static char *cc_default_label_name(const CCAstNode *statement) {
-    return cc_format_string("switch.default.%zu", statement == NULL ? 0 : statement->span.offset);
+    return cc_format_string("switch.default.%u", statement == NULL ? 0u : statement->span.offset);
 }
 
 #include "codegen_switch.inc"

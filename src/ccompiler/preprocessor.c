@@ -70,10 +70,10 @@ static void cc_add_diagnostic(
     CCSpan span;
     va_list args;
 
-    span.offset = offset;
-    span.line = line;
-    span.column = column;
-    span.length = length == 0 ? 1 : length;
+    span.offset = (uint32_t)offset;
+    span.line = (uint32_t)line;
+    span.column = (uint32_t)column;
+    span.length = (uint32_t)(length == 0 ? 1 : length);
 
     va_start(args, format);
     cc_diagnostic_buffer_vadd(&preprocessor->diagnostics, span, length, path, format, args);
@@ -918,9 +918,9 @@ static void cc_if_fail(CCIfExpression *expression, const char *format, ...) {
     cc_diagnostic_buffer_vadd(
         &expression->preprocessor->diagnostics,
         (CCSpan){
-            .offset = expression->line_offset,
-            .line = expression->line_number,
-            .column = expression->column_base + expression->index + 1,
+            .offset = (uint32_t)expression->line_offset,
+            .line = (uint32_t)expression->line_number,
+            .column = (uint32_t)(expression->column_base + expression->index + 1),
             .length = 1,
         },
         1,

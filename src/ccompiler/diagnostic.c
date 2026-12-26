@@ -77,7 +77,7 @@ void cc_print_diagnostics(
 
         fprintf(
             out,
-            "%s:%zu:%zu: %s: %s\n",
+            "%s:%u:%u: %s: %s\n",
             diagnostic_path,
             diagnostic->span.line,
             diagnostic->span.column,

@@ -437,7 +437,7 @@ static void cc_add_defined_label(CCSemaContext *context, const char *name, CCSpa
         cc_add_diagnostic(
             context,
             span,
-            "redefinition of label '%s' (previous definition on line %zu)",
+            "redefinition of label '%s' (previous definition on line %u)",
             name,
             existing->span.line
         );
@@ -515,7 +515,7 @@ static void cc_record_switch_case(CCSemaContext *context, long long value, CCSpa
             cc_add_diagnostic(
                 context,
                 span,
-                "duplicate case value %lld (previous case on line %zu)",
+                "duplicate case value %lld (previous case on line %u)",
                 value,
                 record->case_spans[index].line
             );
@@ -546,7 +546,7 @@ static void cc_record_switch_default(CCSemaContext *context, CCSpan span) {
         cc_add_diagnostic(
             context,
             span,
-            "duplicate default label (previous default on line %zu)",
+            "duplicate default label (previous default on line %u)",
             record->default_span.line
         );
         return;
@@ -1635,7 +1635,7 @@ static CCSymbol *cc_add_symbol_to_current_scope(
             cc_add_diagnostic(
                 context,
                 span,
-                "conflicting declaration of '%s' (previous declaration on line %zu)",
+                "conflicting declaration of '%s' (previous declaration on line %u)",
                 name,
                 existing->span.line
             );
@@ -1647,7 +1647,7 @@ static CCSymbol *cc_add_symbol_to_current_scope(
                 cc_add_diagnostic(
                     context,
                     span,
-                    "conflicting function declaration for '%s' (previous declaration on line %zu)",
+                    "conflicting function declaration for '%s' (previous declaration on line %u)",
                     name,
                     existing->span.line
                 );
@@ -1658,7 +1658,7 @@ static CCSymbol *cc_add_symbol_to_current_scope(
                 cc_add_diagnostic(
                     context,
                     span,
-                    "redefinition of function '%s' (previous definition on line %zu)",
+                    "redefinition of function '%s' (previous definition on line %u)",
                     name,
                     existing->span.line
                 );
@@ -1684,7 +1684,7 @@ static CCSymbol *cc_add_symbol_to_current_scope(
                 cc_add_diagnostic(
                     context,
                     span,
-                    "redefinition of '%s' (previous definition on line %zu)",
+                    "redefinition of '%s' (previous definition on line %u)",
                     name,
                     existing->span.line
                 );
@@ -1701,7 +1701,7 @@ static CCSymbol *cc_add_symbol_to_current_scope(
         cc_add_diagnostic(
             context,
             span,
-            "redeclaration of '%s' in the same scope (previous declaration on line %zu)",
+            "redeclaration of '%s' in the same scope (previous declaration on line %u)",
             name,
             existing->span.line
         );

@@ -1,6 +1,7 @@
 #include "ccompiler/util.h"
 
 #include <stdarg.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -43,6 +44,11 @@ CCFileStatus cc_read_file(const char *path, CCLoadedFile *file) {
     if (file_length < 0) {
         fclose(stream);
         return CC_FILE_LENGTH_FAILED;
+    }
+
+    if ((uint64_t)file_length > UINT32_MAX) {
+        fclose(stream);
+        return CC_FILE_TOO_LARGE;
     }
 
     if (fseek(stream, 0, SEEK_SET) != 0) {

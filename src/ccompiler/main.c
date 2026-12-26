@@ -186,7 +186,7 @@ static void cc_print_tokens(const CCLexResult *result) {
         cc_format_lexeme_preview(&result->source, token->span, preview, sizeof(preview));
 
         printf(
-            "%-6zu %-6zu %-24s %s\n",
+            "%-6u %-6u %-24s %s\n",
             token->span.line,
             token->span.column,
             cc_token_kind_name(token->kind),
@@ -250,7 +250,7 @@ static void cc_ast_print_json(FILE *out, const CCAstNode *node, unsigned indent)
     for (i = 0; i < indent + 1; i++) {
         fputs(indent_str, out);
     }
-    fprintf(out, "\"span\": {\"line\": %zu, \"column\": %zu, \"offset\": %zu, \"length\": %zu}",
+    fprintf(out, "\"span\": {\"line\": %u, \"column\": %u, \"offset\": %u, \"length\": %u}",
             node->span.line, node->span.column, node->span.offset, node->span.length);
 
     if (node->text != NULL) {
@@ -316,6 +316,9 @@ static bool cc_load_source_file(const char *path, CCLoadedFile *file) {
             return false;
         case CC_FILE_SHORT_READ:
             fprintf(stderr, "error: short read while loading '%s'\n", path);
+            return false;
+        case CC_FILE_TOO_LARGE:
+            fprintf(stderr, "error: '%s' is larger than the 4 GiB span limit\n", path);
             return false;
     }
 

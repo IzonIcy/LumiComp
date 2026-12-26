@@ -160,15 +160,15 @@ static char cc_peek(const CCLexer *lexer, size_t lookahead) {
 static CCSpan cc_begin_span(const CCLexer *lexer) {
     CCSpan span;
 
-    span.offset = lexer->offset;
-    span.line = lexer->line;
-    span.column = lexer->column;
+    span.offset = (uint32_t)lexer->offset;
+    span.line = (uint32_t)lexer->line;
+    span.column = (uint32_t)lexer->column;
     span.length = 0;
     return span;
 }
 
 static CCSpan cc_span_from_start(const CCLexer *lexer, CCSpan start) {
-    start.length = lexer->offset - start.offset;
+    start.length = (uint32_t)(lexer->offset - start.offset);
     return start;
 }
 

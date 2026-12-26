@@ -114,7 +114,7 @@ static char *cc_duplicate_source_range(const CCSourceView *source, size_t start,
 }
 
 static size_t cc_span_end_offset(CCSpan span) {
-    return span.offset + span.length;
+    return (size_t)span.offset + (size_t)span.length;
 }
 
 static CCSpan cc_merge_spans(CCSpan first, CCSpan second) {
@@ -127,7 +127,7 @@ static CCSpan cc_merge_spans(CCSpan first, CCSpan second) {
         end_offset = first.offset;
     }
 
-    merged.length = end_offset - first.offset;
+    merged.length = (uint32_t)(end_offset - first.offset);
     return merged;
 }
 
