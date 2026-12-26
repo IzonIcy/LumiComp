@@ -75,21 +75,48 @@ static void cc_emit_line(CCCodegenContext *context, const char *format, ...) {
     va_list args;
 
     va_start(args, format);
-    if (cc_builder_append_vformat(&context->output, format, args)) {
-        cc_builder_append_char(&context->output, '\n');
-    }
+    cc_builder_append_vformat_line(&context->output, format, args);
     va_end(args);
+}
+
+static void cc_format_counter(char *buffer, const char *prefix, char separator, size_t value) {
+    char digits[24];
+    size_t prefix_length;
+    size_t digit_count;
+    size_t length;
+
+    prefix_length = strlen(prefix);
+    memcpy(buffer, prefix, prefix_length);
+    length = prefix_length;
+    if (separator != '\0') {
+        buffer[length++] = separator;
+    }
+    digit_count = 0;
+    do {
+        digits[digit_count++] = (char)('0' + value % 10);
+        value /= 10;
+    } while (value != 0);
+    while (digit_count > 0) {
+        buffer[length++] = digits[--digit_count];
+    }
+    buffer[length] = '\0';
 }
 
 static char *cc_new_temp(CCCodegenContext *context) {
     char buffer[32];
 
-    snprintf(buffer, sizeof(buffer), "t%zu", context->temp_counter++);
+    cc_format_counter(buffer, "t", '\0', context->temp_counter++);
     return cc_duplicate_string(buffer);
 }
 
 static char *cc_new_label(CCCodegenContext *context, const char *prefix) {
-    return cc_format_string("%s.%zu", prefix, context->label_counter++);
+    char buffer[128];
+
+    if (strlen(prefix) > sizeof(buffer) - 24) {
+        return cc_format_string("%s.%zu", prefix, context->label_counter++);
+    }
+    cc_format_counter(buffer, prefix, '.', context->label_counter++);
+    return cc_duplicate_string(buffer);
 }
 
 static void cc_push_control(CCCodegenContext *context, char *break_label, char *continue_label) {

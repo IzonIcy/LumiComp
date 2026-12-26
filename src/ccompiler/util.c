@@ -97,21 +97,26 @@ void *cc_reallocate_or_die(void *memory, size_t size) {
     return result;
 }
 
-void cc_builder_append_range(CCStringBuilder *builder, const char *text, size_t length) {
+static void cc_builder_reserve(CCStringBuilder *builder, size_t extra) {
     size_t required;
+    size_t new_capacity;
 
-    required = builder->length + length + 1;
-    if (required > builder->capacity) {
-        size_t new_capacity;
-
-        new_capacity = builder->capacity == 0 ? 128 : builder->capacity;
-        while (new_capacity < required) {
-            new_capacity *= 2;
-        }
-
-        builder->data = cc_reallocate_or_die(builder->data, new_capacity);
-        builder->capacity = new_capacity;
+    required = builder->length + extra + 1;
+    if (required <= builder->capacity) {
+        return;
     }
+
+    new_capacity = builder->capacity == 0 ? 128 : builder->capacity;
+    while (new_capacity < required) {
+        new_capacity *= 2;
+    }
+
+    builder->data = cc_reallocate_or_die(builder->data, new_capacity);
+    builder->capacity = new_capacity;
+}
+
+void cc_builder_append_range(CCStringBuilder *builder, const char *text, size_t length) {
+    cc_builder_reserve(builder, length);
 
     if (length > 0) {
         memcpy(builder->data + builder->length, text, length);
@@ -129,28 +134,34 @@ void cc_builder_append_char(CCStringBuilder *builder, char ch) {
 }
 
 bool cc_builder_append_vformat(CCStringBuilder *builder, const char *format, va_list args) {
-    char stack_buffer[256];
-    char *heap_buffer;
-    int needed;
     va_list copy;
+    int needed;
+    size_t available;
 
     va_copy(copy, args);
-    needed = vsnprintf(stack_buffer, sizeof(stack_buffer), format, args);
+    cc_builder_reserve(builder, 256);
+    available = builder->capacity - builder->length;
+    needed = vsnprintf(builder->data + builder->length, available, format, args);
 
     if (needed < 0) {
         va_end(copy);
         return false;
     }
 
-    if ((size_t)needed < sizeof(stack_buffer)) {
-        cc_builder_append_cstring(builder, stack_buffer);
-    } else {
-        heap_buffer = cc_reallocate_or_die(NULL, (size_t)needed + 1);
-        vsnprintf(heap_buffer, (size_t)needed + 1, format, copy);
-        cc_builder_append_cstring(builder, heap_buffer);
-        free(heap_buffer);
+    if ((size_t)needed >= available) {
+        cc_builder_reserve(builder, (size_t)needed);
+        vsnprintf(builder->data + builder->length, builder->capacity - builder->length, format, copy);
     }
+    builder->length += (size_t)needed;
     va_end(copy);
+    return true;
+}
+
+bool cc_builder_append_vformat_line(CCStringBuilder *builder, const char *format, va_list args) {
+    if (!cc_builder_append_vformat(builder, format, args)) {
+        return false;
+    }
+    cc_builder_append_char(builder, '\n');
     return true;
 }
 

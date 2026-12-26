@@ -163,9 +163,7 @@ static void cc_asm_emit_line(CCStringBuilder *builder, const char *format, ...) 
     va_list args;
 
     va_start(args, format);
-    if (cc_builder_append_vformat(builder, format, args)) {
-        cc_builder_append_char(builder, '\n');
-    }
+    cc_builder_append_vformat_line(builder, format, args);
     va_end(args);
 }
 
