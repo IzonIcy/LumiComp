@@ -1,4 +1,5 @@
 #include "ccompiler/parser.h"
+#include "ccompiler/string_index.h"
 #include "ccompiler/util.h"
 
 #include <stdarg.h>
@@ -27,6 +28,7 @@ typedef struct {
     char **typedef_names;
     size_t typedef_count;
     size_t typedef_capacity;
+    CCStringIndex typedef_index;
     size_t *typedef_scope_starts;
     size_t typedef_scope_count;
     size_t typedef_scope_capacity;
@@ -314,15 +316,7 @@ static void cc_free_ast(CCAstNode *node) {
 }
 
 static bool cc_typedef_name_exists(const CCParser *parser, const char *name) {
-    size_t index;
-
-    for (index = 0; index < parser->typedef_count; index++) {
-        if (strcmp(parser->typedef_names[index], name) == 0) {
-            return true;
-        }
-    }
-
-    return false;
+    return cc_string_index_find(&parser->typedef_index, name) != CC_STRING_INDEX_NONE;
 }
 
 static void cc_add_typedef_name(CCParser *parser, const char *name) {
@@ -332,7 +326,9 @@ static void cc_add_typedef_name(CCParser *parser, const char *name) {
 
     CC_GROW(parser->typedef_names, parser->typedef_count, parser->typedef_capacity, 8);
 
-    parser->typedef_names[parser->typedef_count++] = cc_duplicate_string(name);
+    parser->typedef_names[parser->typedef_count] = cc_duplicate_string(name);
+    cc_string_index_insert(&parser->typedef_index, parser->typedef_names[parser->typedef_count], parser->typedef_count);
+    parser->typedef_count++;
 }
 
 static void cc_seed_typedef_table(CCParser *parser) {
@@ -359,15 +355,23 @@ static void cc_push_typedef_scope(CCParser *parser) {
 
 static void cc_pop_typedef_scope(CCParser *parser) {
     size_t scope_start;
+    size_t index;
 
     if (parser->typedef_scope_count == 0) {
         return;
     }
 
     scope_start = parser->typedef_scope_starts[--parser->typedef_scope_count];
+    if (parser->typedef_count <= scope_start) {
+        return;
+    }
     while (parser->typedef_count > scope_start) {
         free(parser->typedef_names[--parser->typedef_count]);
         parser->typedef_names[parser->typedef_count] = NULL;
+    }
+    cc_string_index_free(&parser->typedef_index);
+    for (index = 0; index < parser->typedef_count; index++) {
+        cc_string_index_insert(&parser->typedef_index, parser->typedef_names[index], index);
     }
 }
 
@@ -378,6 +382,7 @@ static void cc_free_typedef_table(CCParser *parser) {
         free(parser->typedef_names[index]);
     }
 
+    cc_string_index_free(&parser->typedef_index);
     free(parser->typedef_names);
     parser->typedef_names = NULL;
     parser->typedef_count = 0;
@@ -390,7 +395,11 @@ static void cc_free_typedef_table(CCParser *parser) {
 
 static bool cc_token_is_typedef_name(const CCParser *parser, size_t lookahead) {
     const CCToken *token;
+    const CCSourceView *source;
+    char stack_buffer[128];
     char *name;
+    size_t offset;
+    size_t length;
     bool found;
 
     token = cc_peek_token(parser, lookahead);
@@ -398,9 +407,30 @@ static bool cc_token_is_typedef_name(const CCParser *parser, size_t lookahead) {
         return false;
     }
 
-    name = cc_token_text(parser, token);
+    source = &parser->lex_result->source;
+    if (source->text == NULL) {
+        return false;
+    }
+    offset = token->span.offset;
+    length = token->span.length;
+    if (offset > source->length || length > source->length - offset) {
+        name = cc_token_text(parser, token);
+        found = cc_typedef_name_exists(parser, name);
+        free(name);
+        return found;
+    }
+
+    if (length < sizeof(stack_buffer)) {
+        name = stack_buffer;
+    } else {
+        name = cc_reallocate_or_die(NULL, length + 1);
+    }
+    memcpy(name, source->text + offset, length);
+    name[length] = '\0';
     found = cc_typedef_name_exists(parser, name);
-    free(name);
+    if (name != stack_buffer) {
+        free(name);
+    }
     return found;
 }
 
